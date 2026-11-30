@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "notes": [
+    "The pinned, hash-verified runtime of the tests' oracle (SPEC.md §10.11): ExifTool plus Perl, unmodified. It is for development and test machines only and is in no package.",
+    "tools/fetch_runtime.sh downloads each artifact, checks its SHA-256, unpacks the listed members and writes runtime-files.sha256 (one line per file).",
+    "tree_sha256 is the SHA-256 of that list. The test programs embed this manifest and find a runtime whose list differs (crates/fasttagger-core/tests/oracle).",
+    "ExifTool archive hashes are the ones published at https://exiftool.org/checksums.txt; the Perl hashes are the release digests of skaji/relocatable-perl.",
+    "On Windows the runtime is ExifTool's own package, which brings its own Perl (the \"perl\" entry of that platform). The tests start that Perl with ExifTool's script, both named in \"launcher\" and \"script\", and not the package's exiftool.exe: that program does not start below a folder whose name is not in the system's code page, and Perl with a script that is named from the runtime's folder does (observed with this package)."
+  ],
+  "exiftool": {
+    "version": "13.64",
+    "homepage": "https://exiftool.org/",
+    "license": "Artistic-1.0-Perl OR GPL-1.0-or-later"
+  },
+  "perl": {
+    "version": "5.44.0",
+    "distribution": "relocatable-perl 5.44.0.0",
+    "homepage": "https://github.com/skaji/relocatable-perl",
+    "license": "Artistic-1.0-Perl OR GPL-1.0-or-later"
+  },
+  "platforms": {
+    "linux-x86_64": {
+      "tree_sha256": "688bfea79b7d6a00df8cd392db6f6b493564366d6a01694c5f3f99793dd0de8e",
+      "launcher": "perl/bin/perl",
+      "script": "exiftool/exiftool",
+      "artifacts": [
+        {
+          "role": "perl",
+          "file": "perl-linux-amd64.tar.gz",
+          "sha256": "99fa984bab4eb536dae9630d5d47f3f5bd23a71c361d94dc6ef3a68a7186dcb0",
+          "size": 27157416,
+          "urls": ["https://github.com/skaji/relocatable-perl/releases/download/5.44.0.0/perl-linux-amd64.tar.gz"],
+          "kind": "tar.gz",
+          "prefix": "perl-linux-amd64",
+          "members": ["bin", "lib"],
+          "into": "perl"
+        },
+        {
+          "role": "exiftool",
+          "file": "Image-ExifTool-13.64.tar.gz",
+          "sha256": "dcb9f6be1f6705ee826a92d1522e3fec1d0b3749cdc061b03c46873d5fe204fc",
+          "size": 7967796,
+          "urls": ["https://sourceforge.net/projects/exiftool/files/Image-ExifTool-13.64.tar.gz/download"],
+          "kind": "tar.gz",
+          "prefix": "Image-ExifTool-13.64",
+          "members": ["exiftool", "lib", "README"],
+          "into": "exiftool"
+        }
+      ]
+    },
+    "macos-arm64": {
+      "tree_sha256": "5714aec7978b77c3a218849ab27e7a0a126fbfeefbb7a0f0f9ae95a91d374eb8",
+      "launcher": "perl/bin/perl",
+      "script": "exiftool/exiftool",
+      "artifacts": [
+        {
+          "role": "perl",
+          "file": "perl-darwin-arm64.tar.gz",
+          "sha256": "213733e18662720a3d25fd6e1adeddd05f56ce50b5e1f8bc6bd194e3f43e44d2",
+          "size": 18814878,
+          "urls": ["https://github.com/skaji/relocatable-perl/releases/download/5.44.0.0/perl-darwin-arm64.tar.gz"],
+          "kind": "tar.gz",
+          "prefix": "perl-darwin-arm64",
+          "members": ["bin", "lib"],
+          "into": "perl"
+        },
+        {
+          "role": "exiftool",
+          "file": "Image-ExifTool-13.64.tar.gz",
+          "sha256": "dcb9f6be1f6705ee826a92d1522e3fec1d0b3749cdc061b03c46873d5fe204fc",
+          "size": 7967796,
+          "urls": ["https://sourceforge.net/projects/exiftool/files/Image-ExifTool-13.64.tar.gz/download"],
+          "kind": "tar.gz",
+          "prefix": "Image-ExifTool-13.64",
+          "members": ["exiftool", "lib", "README"],
+          "into": "exiftool"
+        }
+      ]
+    },
+    "windows-x64": {
+      "tree_sha256": "cfc6534d89d93c7c3fc0cc295f0da9fc70a54f8d20c661b7cdab6d7243358d8e",
+      "perl": {
+        "version": "5.32.1",
+        "distribution": "Strawberry Perl, as it comes in ExifTool's package for Windows",
+        "homepage": "https://strawberryperl.com/",
+        "license": "Artistic-1.0-Perl OR GPL-1.0-or-later"
+      },
+      "launcher": "exiftool/exiftool_files/perl.exe",
+      "script": "exiftool/exiftool_files/exiftool.pl",
+      "artifacts": [
+        {
+          "role": "exiftool+perl",
+          "file": "exiftool-13.64_64.zip",
+          "sha256": "72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af",
+          "size": 11217963,
+          "urls": ["https://sourceforge.net/projects/exiftool/files/exiftool-13.64_64.zip/download"],
+          "kind": "zip",
+          "prefix": "exiftool-13.64_64",
+          "members": ["exiftool(-k).exe", "exiftool_files", "README.txt"],
+          "rename": {"exiftool(-k).exe": "exiftool.exe"},
+          "into": "exiftool"
+        }
+      ]
+    }
+  }
+}

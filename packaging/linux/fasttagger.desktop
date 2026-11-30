@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=FastTagger
+GenericName=Photo Tagger
+Comment=Add keywords, captions and titles to photos
+Exec=fasttagger
+Icon=fasttagger
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=photo;metadata;keywords;tags;IPTC;XMP;EXIF;
+StartupNotify=true
+StartupWMClass=fasttagger

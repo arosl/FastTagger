@@ -1,0 +1,142 @@
+[package]
+name = "fasttagger-core"
+description = "FastTagger core: metadata model, keyword compiler, write transactions and store. No GUI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The core API takes and returns plain data that serialises to JSON (SPEC.md §1.5).
+serde = { version = "1", features = ["derive"] }
+# The JSON columns of the store, the structures of XMP, and what the tests' oracle answers.
+serde_json = "1"
+# The journal, staged operations and settings (SPEC.md §8.1, §8.4): plain SQL, SQLite built in.
+rusqlite = { version = "0.43", features = ["bundled"] }
+# SHA-256 fingerprints of photos, prepared files and retained originals.
+sha2 = "0.11"
+# Random operation and transaction IDs from the operating system.
+getrandom = "0.4"
+# Decodes JPEGs for the thumbnail grid and the Fast Tagger (SPEC.md §11.2), reduced while decoding;
+# the tests also use it to compare pictures before and after a write. Without its thread pool:
+# FastTagger decodes on its own bounded threads.
+jpeg-decoder = { version = "0.3", default-features = false }
+# Decodes PNGs for the same, row by row. The version is the one that Slint's image
+# decoder already brings. MIT OR Apache-2.0.
+png = "0.18"
+# The compressed texts of a PNG, where an XMP packet or an IPTC profile may be, and the checksum of its
+# chunks (SPEC.md §10.7): what `png` uses itself. MIT OR Apache-2.0.
+flate2 = "1.1"
+# The JPEG segment list that the native backend edits (SPEC.md §10.3, §10.4).
+img-parts = "0.4.2"
+# The MD5 of an IPTC block, which the IPTC digest is (SPEC.md §10.5).
+md-5 = "0.11"
+# Reads the EXIF directories of a photo (SPEC.md §10.9): IFD0, IFD1, Exif, GPS and
+# Interoperability. BSD-2-Clause, pure Rust. Its experimental writer is not used; FastTagger
+# bounds the input itself before it reaches the parser.
+kamadak-exif = "0.6.2"
+# The XML parser of the XMP reader: strict, without DTDs, with the place of every node (SPEC.md
+# §10.3, §10.6).
+roxmltree = "0.21.2"
+# Converts pictures with a colour profile to sRGB for display (SPEC.md §11.2, "consistent colour
+# handling"): ICC profiles are untrusted binary data with lookup tables.
+moxcms = { version = "0.8", default-features = false, features = ["lut"] }
+# The writer lock's key joins the two ways of writing an accented letter, as APFS does (SPEC.md §8.7).
+# (MIT OR Apache-2.0) AND Unicode-3.0, for its Unicode data tables.
+unicode-normalization = "0.1.25"
+
+# The system's time zone and its offsets at any date, for the date of a file in the Information box:
+# safe Rust, no C library's `localtime`. The zone database is the system's, and on Windows, which has
+# none, the one that the crate bundles. Unlicense OR MIT; we take MIT.
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+
+[target.'cfg(unix)'.dependencies]
+# Safe POSIX calls for the transaction (SPEC.md §9.2, §9.8): fsync and F_FULLFSYNC, no-overwrite
+# rename, filesystem type, owner, extended attributes, file times. And inotify, for the hints that
+# a folder changed (§11.1), and the user's number, which the trash of a disk is named after.
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# `setattrlist`, which sets a file's creation time by path (fsops.rs `mac`): rustix has no
+# call for it. The version that rustix already brings. MIT OR Apache-2.0.
+libc = "0.2"
+# The system's own call that puts a file into the trash (FPT's Delete, SPEC.md §3.2). The version is the one
+# that the window's toolkit already brings.
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }
+# ImageIO decodes the picture of a HEIC (system_decoders.rs): FastTagger ships no HEVC decoder.
+# Part of macOS since 10.13; the two crates below draw it in sRGB. The versions are those that the window's
+# toolkit already brings.
+objc2-image-io = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGImageSource",
+    "objc2-core-graphics",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
+    "CGImage",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# The Windows calls of the transaction that the standard library lacks (SPEC.md §9.4, §9.8): ReplaceFileW,
+# MoveFileExW, and what a file is, holds and is protected by, for the checks and the preservation.
+# And the notification that a folder changed (§11.1).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+    "Wdk_Storage_FileSystem",
+] }
+# The recycle bin of Windows (FPT's Delete, SPEC.md §3.2) is reached through a COM interface, and
+# only an object that FastTagger hands to it is told that a file would be deleted for good. WIC, a
+# COM interface too, decodes the picture of a HEIC with the extensions of the Microsoft Store
+# (system_decoders.rs).
+# The version is the one that the window's toolkit already brings.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+] }
+# What the crate above writes into an object of that kind names this one.
+windows-core = "0.62"
+
+[dev-dependencies]
+# Disposable directories: tests never write to a fixed shared path.
+tempfile = "3"
+# The manifest of the private corpus and tests/corpus.lock are TOML (SPEC.md §17.8).
+toml = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+# The snapshot of the process tree that counts the threads and the child processes of the native
+# backend's test (native_backend.rs, Gate P), and a view of a photo mapped into memory as another
+# program holds it (recovery.rs). The crate that is used above, with two more features.
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# The CPU time of a test's thread, which load on the host does not stretch: the bounds of work in
+# iptc.rs and tests/hostile.rs (SPEC.md §17.5). The same crate as above, with its clock.
+rustix = { version = "1", features = ["time"] }

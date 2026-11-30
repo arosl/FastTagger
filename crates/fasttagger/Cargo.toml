@@ -1,0 +1,134 @@
+[package]
+name = "fasttagger"
+description = "FastTagger: a desktop app to tag photos with keywords, captions and titles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Test only, off by default: the build that has the window's MCP server, through which an agent uses
+# the window as a user does, bound to disposable photos (SPEC.md §12.4).
+ui-test = ["dep:accesskit_consumer", "dep:png"]
+
+[dependencies]
+# Everything except the window. The application calls the core's functions directly (SPEC.md §1.5, §13).
+fasttagger-core = { path = "../fasttagger-core" }
+# The window: egui in a native window, drawn with OpenGL (glow was the smallest renderer).
+# Without its own fonts (they are not all under a permissive licence): Roboto is in fonts/, and other
+# scripts come from the fonts of the system.
+eframe = { version = "0.37", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "glow",
+    "system_fonts",
+    "wayland",
+    "x11",
+] }
+# The native dialogs; egui has none.
+rfd = "0.18"
+# The self-test is printed as JSON on request, and the look of the window is kept as JSON.
+serde_json = "1"
+# What is kept of the look of the window.
+serde = { version = "1", features = ["derive"] }
+# Puts photos onto the clipboard as files (FPT's copy of files to other programs, SPEC.md §3.2); egui's
+# clipboard holds text. It is the crate that egui itself uses for its clipboard, so the binary gains only
+# its file list.
+arboard = { version = "3.7", default-features = false }
+# Test builds only (`ui-test`): what a screen reader is told of the window, for the MCP server. It is
+# the one that eframe's own accessibility uses.
+accesskit_consumer = { version = "0.39", optional = true }
+# Test builds only (`ui-test`): the screenshots of the MCP server.
+png = { version = "0.18", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# The drag of the Windows shell (FPT's drag of files to other programs), and its Show in folder and
+# Open (reveal.rs). The version is the one that the core and winit bring.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Windows only: where OpenGL 2.0 is missing (a remote desktop, a virtual machine, an old
+# driver), the window is drawn with DirectX 12, which Windows always has, in software if need be.
+eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features"] }
+# Only to give the renderer above DirectX 12 and no other backend.
+wgpu = { version = "30.0", default-features = false, features = ["std", "dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The drag of AppKit (FPT's drag of files to other programs). The versions are the ones that winit brings.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSImage",
+    "NSPasteboard",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+] }
+
+[dev-dependencies]
+# Disposable directories: tests never write to a fixed shared path.
+tempfile = "3"
+# Uses the window in a test as a user does: elements by their accessible name, keys and clicks. It
+# draws nothing, so it brings no renderer.
+egui_kittest = { version = "0.37", default-features = false, features = ["eframe"] }
+# Reads the screenshots that the MCP server of a `ui-test` build answers with (never committed).
+png = "0.18"
+# The ExifTool oracle of the core's tests (tests/oracle), which window_mcp.rs reads written photos with,
+# checks its runtime by hashes, and names its commands with random numbers. The core brings the same
+# versions.
+sha2 = "0.11"
+getrandom = "0.4"
+# Holds the store's write lock in a window test, as another program on the data folder would
+# (tests/window/store.rs). The core brings the same version.
+rusqlite = "0.43"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Looks at what a drop target is given, as a target does.
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com_StructuredStorage",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The counters of the Gate A measurement on macOS (tests/scale.rs): proc_pid_rusage and getrusage have
+# no safe crate of the policy. Other crates of the build bring it already.
+libc = "0.2"
+
+# The window through its MCP server, in a process of its own (SPEC.md §12.4).
+[[test]]
+name = "window_mcp"
+required-features = ["ui-test"]
+
+# The measurement of Gate A (browsing with many photos): one run at a time, with its own counters.
+[[test]]
+name = "scale"
+harness = false
+
+# The performance measurement before the migration release (SPEC.md §17.6): writes of 1, 100 and 1,000
+# photos step by step, cancellation, the caches and the worker.
+[[test]]
+name = "perf"
+harness = false

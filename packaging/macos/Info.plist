@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- FastTagger.app's Info.plist (SPEC.md §18.1). tools/make_app.sh writes @VERSION@ (the workspace's version
+     in Cargo.toml). The bundle identifier and the oldest macOS are named here and nowhere else:
+     tools/make_app.sh builds for that macOS, and tools/package_brew.sh reads both for the cask. There
+     are no document types: FastTagger opens folders from its own window, not files that Finder gives
+     it. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>FastTagger</string>
+	<key>CFBundleExecutable</key>
+	<string>fasttagger</string>
+	<key>CFBundleIconFile</key>
+	<string>FastTagger.icns</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.arosl.fasttagger</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>FastTagger</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.photography</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT licence. Third-party licences: Contents/Resources/THIRD_PARTY_LICENSES</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+</dict>
+</plist>

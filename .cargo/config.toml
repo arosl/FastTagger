@@ -1,0 +1,9 @@
+# The Windows program links the C runtime statically (SPEC.md §18.1, §18.3: one download, zero configuration).
+# The msvc default links it dynamically, and the program then needs VCRUNTIME140.dll, the Visual C++
+# redistributable, which a clean Windows 11 does not have. With crt-static, the cc crate also builds
+# SQLite's C code with /MT, so the whole program uses the one static runtime.
+# tools/make_windows_zip.py refuses a program that imports the Visual C++ runtime.
+# The gnu target (tests in the Windows VM) uses msvcrt.dll, a part of Windows, and stays as it is.
+# RUSTFLAGS in the environment replaces these flags: do not set it for a release build.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

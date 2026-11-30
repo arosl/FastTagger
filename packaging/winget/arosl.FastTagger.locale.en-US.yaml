@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: arosl.FastTagger
+PackageVersion: "0.1.0"
+PackageLocale: en-US
+Publisher: arosl
+PublisherUrl: https://github.com/arosl
+PackageName: FastTagger
+PackageUrl: https://github.com/arosl/FastTagger
+License: MIT
+LicenseUrl: https://github.com/arosl/FastTagger/blob/main/LICENSE
+ShortDescription: "A desktop app to tag photos. It writes keywords, captions and titles into JPEG, PNG and HEIC photos."
+Moniker: fasttagger
+Tags:
+- photo
+- metadata
+- keywords
+- xmp
+- iptc
+ReleaseNotesUrl: https://github.com/arosl/FastTagger/releases/tag/v0.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

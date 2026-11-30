@@ -1,0 +1,2 @@
+# One formatting for the whole workspace (cargo fmt --all --check is a landing gate).
+max_width = 120

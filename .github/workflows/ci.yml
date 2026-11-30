@@ -1,0 +1,62 @@
+# The checks of a push to main and of a pull request (SPEC.md §19): formatting, lints, the tests, the
+# licences of the dependencies and the generic part of the text check of the public tree. They are
+# the checks that a change meets before it lands, run again on a clean machine.
+#
+# The job runs only in a public repository. In a private one it is skipped, so that it uses no
+# Actions minutes. The release build is its own workflow (release.yml).
+#
+# The tests that read the development folder find none here (FASTTAGGER_DEV_FOLDER is not set) and
+# report DEV NOT_RUN. The tests that compare with the oracle use the pinned runtime that
+# tools/fetch_runtime.sh fetches. No cache: each run builds from the checkout alone.
+
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  checks:
+    name: Format, lints, tests, licences and text
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain of rust-toolchain.toml
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+      - name: cargo fmt
+        run: cargo fmt --all --check
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo clippy with the ui-test feature
+        run: cargo clippy --workspace --all-targets --features fasttagger/ui-test -- -D warnings
+      - name: The runtime of the oracle
+        run: tools/fetch_runtime.sh
+      - name: cargo test
+        run: cargo test --workspace --locked
+      - name: cargo deny check (licences, sources, advisories)
+        run: |
+          cargo install --locked cargo-deny --version 0.22.0
+          cargo deny check
+      - name: Text of the public tree
+        run: |
+          tools/check_public_text.sh
+          bash tools/check_public_text_test.sh

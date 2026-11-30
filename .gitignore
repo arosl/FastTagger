@@ -1,0 +1,35 @@
+# Real test files live in the private fasttagger-corpus repo (SPEC.md §17.8), never here.
+# Guard against accidentally copying or cloning it into this tree:
+fasttagger-corpus/
+tests/fixtures/user/
+tests/fixtures/fpt/
+tests/corpus/
+# No image files of any kind, anywhere (photos, screenshots, sidecars, raw)
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[hH][eE][iI][cC]
+*.[xX][mM][pP]
+*.[dD][nN][gG]
+*.[cC][rR][23]
+*.[nN][eE][fF]
+*.[aA][rR][wW]
+*.[oO][rR][fF]
+*.[rR][wW]2
+# Build output
+target/
+# The links that `nix build` leaves (flake.nix)
+/result
+/result-*
+# Untracked tooling caches (an untracked file keeps the sweep from removing a landed worktree).
+__pycache__/
+.DS_Store
+# Secrets and local agent settings (never commit)
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+# Screenshots of the window (SPEC.md §17.8: screenshots are never committed)
+/docs/screenshots/

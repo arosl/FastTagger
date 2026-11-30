@@ -1,0 +1,59 @@
+# Licence and source policy for FastTagger's Rust dependencies (SPEC.md §18.4).
+# Run: cargo deny check
+#
+# The ExifTool and Perl of the tests' oracle are not Rust crates and are not covered here; they are
+# separate, unmodified programs that come with no package, recorded in runtime/manifest.json.
+
+[graph]
+# The platforms FastTagger is built for. A dependency of another platform is not our concern.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+version = 2
+
+[licenses]
+version = 2
+# SPEC.md §18.4: MIT,Apache-2.0, BSD, ISC and Zlib are allowed. Anything else needs a documented
+# review; every further entry below has one.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    # Reviewed: the Unicode License v3 is a permissive licence with an attribution clause (OSI
+    # approved). It covers the Unicode data tables of the text layout (unicode-properties).
+    "Unicode-3.0",
+    # Reviewed: the Boost Software License 1.0 is a permissive licence without an attribution
+    # clause for binaries. It covers clipboard-win and error-code (the clipboard on Windows).
+    "BSL-1.0",
+]
+confidence-threshold = 0.9
+
+# No exceptions. The font in the binary (Roboto, crates/fasttagger/fonts) is under Apache-2.0 too;
+# egui's own fonts, which are not (OFL-1.1, Ubuntu-font-1.0), are not built in.
+
+[licenses.private]
+# The two crates of this workspace are not published; their licence is the repository's (MIT).
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# The two repositories that `[patch.crates-io]` in Cargo.toml names, each at an exact revision.
+allow-git = [
+    # egui 0.37.0 with fixes for text input, scripts and the clipboard (MIT OR Apache-2.0).
+    "https://github.com/storytold/egui",
+    # The winit 0.30.13 that those fixes need (Apache-2.0).
+    "https://github.com/storytold/winit",
+]

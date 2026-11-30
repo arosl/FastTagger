@@ -1,0 +1,33 @@
+{
+    "version": "0.1.0",
+    "description": "A desktop app to tag photos. It writes keywords, captions and titles into JPEG, PNG and HEIC photos.",
+    "homepage": "https://github.com/arosl/FastTagger",
+    "license": "MIT",
+    "notes": "FastTagger keeps its data in %LOCALAPPDATA%\\FastTagger. An update or an uninstall does not remove this folder.",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/arosl/FastTagger/releases/download/v0.1.0/fasttagger-0.1.0-windows-x64.zip",
+            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+    },
+    "bin": "fasttagger.exe",
+    "shortcuts": [
+        [
+            "fasttagger.exe",
+            "FastTagger"
+        ]
+    ],
+    "checkver": {
+        "github": "https://github.com/arosl/FastTagger"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/arosl/FastTagger/releases/download/v$version/fasttagger-$version-windows-x64.zip",
+                "hash": {
+                    "url": "$url.sha256"
+                }
+            }
+        }
+    }
+}

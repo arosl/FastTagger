@@ -1,0 +1,11 @@
+# The private corpus that this revision of FastTagger is tested with (SPEC.md §17.8).
+#
+# The corpus is the private repository `fasttagger-corpus`; the tests find a clone of it through
+# the environment variable FASTTAGGER_CORPUS. Before a test uses it, the clone's commit and the
+# SHA-256 of its root manifest.toml must equal the two values below, and every file must have
+# the SHA-256 that the manifest gives. A corpus that differs is reported as stale and is not
+# tested. Without the variable the corpus tests report NOT_RUN.
+#
+# A change of the corpus updates this file in the same change of the main repository.
+commit = "8095e7b9c177cb071d439e33a245b8c68dabff63"
+manifest_sha256 = "95ade037c6b4f4364609c593fb2e2de24d20f4c30379bcc86ce01100e8a916ab"

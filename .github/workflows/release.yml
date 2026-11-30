@@ -1,0 +1,438 @@
+# The release build (SPEC.md §18.3): a pushed tag vX.Y.Z builds FastTagger for Windows x64 and macOS
+# arm64 (Intel Macs are not supported) and puts the assets on a draft GitHub release, which a maintainer
+# checks and publishes. It runs on nothing else: no push of a branch, no pull request.
+#
+# Assets (the Scoop bucket, the winget manifests and the Homebrew cask expect these names and layouts;
+# docs/PUBLISH.md):
+#   fasttagger-X.Y.Z-windows-x64.zip   fasttagger.exe, LICENSE, THIRD_PARTY_LICENSES  (+ .sha256)
+#   FastTagger-X.Y.Z-macos.zip         FastTagger.app                                 (+ .sha256)
+#   fasttagger-X.Y.Z-manifest.json     component versions, asset SHA-256, signature checks and the
+#                                      self-test of each platform (tools/release_manifest.py)
+#
+# Signing switches on only when its secrets are set, and each job says in its log and in the run's
+# summary whether it signed. A group of secrets that is only partly set fails the run.
+#   macOS signing:       MACOS_CERTIFICATE_P12 (base64 of the .p12 with the Developer ID Application
+#                        certificate and its key), MACOS_CERTIFICATE_PASSWORD
+#   macOS notarization:  APPLE_API_KEY_P8 (the text of the App Store Connect API key's .p8 file),
+#                        APPLE_API_KEY_ID, APPLE_API_ISSUER_ID; it needs the signing secrets too
+#   Windows signing:     SIGNPATH_API_TOKEN, SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG,
+#                        SIGNPATH_SIGNING_POLICY_SLUG (SignPath signs builds of a public repository)
+# Without them the Windows program is not signed and the app is signed ad hoc.
+#
+# The builds use the toolchain of rust-toolchain.toml, Cargo.lock as it is (--locked), the release
+# profile and no optional feature (the ui-test feature is for tests only, and the packaging scripts
+# refuse a program that has it). No cache: each release builds from the tag alone.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  preflight:
+    name: Version and licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain of rust-toolchain.toml
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt
+      - name: The tag is v and the version of Cargo.toml
+        id: version
+        shell: bash
+        run: |
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [[ $GITHUB_REF_TYPE != tag || $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::the $GITHUB_REF_TYPE $GITHUB_REF_NAME is not the tag v$version, of the version in Cargo.toml's [workspace.package]"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: THIRD_PARTY_LICENSES is the record of Cargo.lock
+        run: python3 -I tools/third_party_licenses.py --check
+      - name: cargo deny check (licences, sources, advisories)
+        run: |
+          cargo install --locked cargo-deny --version 0.22.0
+          cargo deny check
+
+  windows:
+    name: Windows x64
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 90
+    outputs:
+      signing: ${{ steps.signed.outputs.state }}
+    steps:
+      # The files of the tag, byte for byte: no CRLF conversion of the sources or of the notices.
+      - name: No line-end conversion
+        shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain of rust-toolchain.toml
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt \
+            --target x86_64-pc-windows-msvc
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked -p fasttagger --target x86_64-pc-windows-msvc
+      # The runner has the Visual C++ runtime, a clean Windows does not: the self-test below cannot
+      # show a program that needs it, so its import table is read before anything is signed.
+      # (.cargo/config.toml links the C runtime statically; RUSTFLAGS would replace that.)
+      - name: The program needs no Visual C++ runtime
+        shell: bash
+        run: python -I tools/make_windows_zip.py --check-only --binary target/x86_64-pc-windows-msvc/release/fasttagger.exe
+      - name: Which signing secrets are set
+        id: secrets
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_PROJECT_SLUG: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+        run: |
+          set=0
+          for name in SIGNPATH_API_TOKEN SIGNPATH_ORGANIZATION_ID SIGNPATH_PROJECT_SLUG SIGNPATH_SIGNING_POLICY_SLUG; do
+            [[ -z ${!name} ]] || set=$((set + 1))
+          done
+          case $set in
+            0) echo "Windows signing skipped: the SIGNPATH_* secrets are not set; fasttagger.exe is not signed."
+               echo "sign=false" >>"$GITHUB_OUTPUT" ;;
+            4) echo "Windows signing: the SIGNPATH_* secrets are set; SignPath signs fasttagger.exe."
+               echo "sign=true" >>"$GITHUB_OUTPUT" ;;
+            *) echo "::error::only $set of the 4 SIGNPATH_* secrets are set: set all of them, or none"
+               exit 1 ;;
+          esac
+      - name: Unsigned program for SignPath
+        id: unsigned
+        if: steps.secrets.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fasttagger-windows-unsigned
+          path: target/x86_64-pc-windows-msvc/release/fasttagger.exe
+          if-no-files-found: error
+          retention-days: 1
+      - name: Sign with SignPath
+        if: steps.secrets.outputs.sign == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      # SignPath's answer is not taken as the result: Windows itself must find a valid signature.
+      - name: The program to pack
+        id: signed
+        shell: pwsh
+        env:
+          SIGN: ${{ steps.secrets.outputs.sign }}
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          if ($env:SIGN -eq 'true') {
+            $signature = Get-AuthenticodeSignature -FilePath signed/fasttagger.exe
+            if ($signature.Status -ne 'Valid') {
+              throw "the signed fasttagger.exe has no valid signature: $($signature.Status) $($signature.StatusMessage)"
+            }
+            $state = "signed by $($signature.SignerCertificate.Subject)"
+            Copy-Item signed/fasttagger.exe release/fasttagger.exe
+          } else {
+            $state = 'not signed (the SIGNPATH_* secrets are not set)'
+            Copy-Item target/x86_64-pc-windows-msvc/release/fasttagger.exe release/fasttagger.exe
+          }
+          Write-Output "Windows: fasttagger.exe $state"
+          # What Windows says of the program that goes into the zip, for the manifest.
+          New-Item -ItemType Directory -Force -Path parts | Out-Null
+          $packed = Get-AuthenticodeSignature -FilePath release/fasttagger.exe
+          [ordered]@{
+            tool = 'Get-AuthenticodeSignature'
+            status = [string]$packed.Status
+            status_message = $packed.StatusMessage
+            signer = $(if ($packed.SignerCertificate) { $packed.SignerCertificate.Subject } else { $null })
+          } | ConvertTo-Json | Set-Content -Path parts/signing.json -Encoding utf8
+          "state=$state" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "Windows: fasttagger.exe $state" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Version and self-test of the program
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          said=$(release/fasttagger.exe --version)
+          [[ $said == "fasttagger $VERSION" ]] || { echo "::error::--version says '$said'"; exit 1; }
+          release/fasttagger.exe --selftest --json --report parts/selftest.json --data-dir "$RUNNER_TEMP/selftest"
+      - name: Pack the zip
+        shell: bash
+        run: python -I tools/make_windows_zip.py --binary release/fasttagger.exe --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: dist/fasttagger-*-windows-x64.zip*
+          if-no-files-found: error
+          retention-days: 7
+      # The self-test and the signature check, for the manifest of the release job.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parts-windows-x64
+          path: parts/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS arm64
+    needs: preflight
+    runs-on: macos-latest
+    timeout-minutes: 120
+    outputs:
+      signing: ${{ steps.made.outputs.state }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain of rust-toolchain.toml
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy,rustfmt \
+            --target aarch64-apple-darwin
+      - name: Which signing secrets are set
+        id: secrets
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          count() { local n=0 name; for name; do [[ -z ${!name} ]] || n=$((n + 1)); done; echo "$n"; }
+          signing=$(count MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD)
+          notary=$(count APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER_ID)
+          [[ $signing == 0 || $signing == 2 ]] ||
+            { echo "::error::only one of MACOS_CERTIFICATE_P12 and MACOS_CERTIFICATE_PASSWORD is set: set both, or neither"; exit 1; }
+          [[ $notary == 0 || $notary == 3 ]] ||
+            { echo "::error::only $notary of APPLE_API_KEY_P8, APPLE_API_KEY_ID and APPLE_API_ISSUER_ID are set: set all, or none"; exit 1; }
+          [[ $notary == 0 || $signing == 2 ]] ||
+            { echo "::error::the APPLE_API_* secrets are set but not the MACOS_CERTIFICATE_* secrets: notarization needs a Developer ID signature"; exit 1; }
+          if [[ $signing == 2 ]]; then
+            echo "macOS signing: the MACOS_CERTIFICATE_* secrets are set; the app is signed with Developer ID."
+            echo "sign=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "macOS signing skipped: the MACOS_CERTIFICATE_* secrets are not set; the app is signed ad hoc."
+            echo "sign=false" >>"$GITHUB_OUTPUT"
+          fi
+          if [[ $notary == 3 ]]; then
+            echo "macOS notarization: the APPLE_API_* secrets are set; Apple notarizes the app."
+            echo "notarize=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "macOS notarization skipped: the APPLE_API_* secrets are not set."
+            echo "notarize=false" >>"$GITHUB_OUTPUT"
+          fi
+      # A keychain of this run alone, with a random password; it is deleted at the end of the job.
+      - name: Developer ID certificate into a temporary keychain
+        id: keychain
+        if: steps.secrets.outputs.sign == 'true'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain=$RUNNER_TEMP/release.keychain-db
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode >"$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -f pkcs12 \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f -- "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          # shellcheck disable=SC2046 # the keychains of the search list, one word each
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identities=$(security find-identity -v -p codesigning "$keychain" | grep '"Developer ID Application: ' || true)
+          if [[ $(grep -c . <<<"$identities") != 1 ]]; then
+            echo "::error::the certificate must hold exactly one Developer ID Application identity; it holds: ${identities:-none}"
+            exit 1
+          fi
+          echo "identity=$(awk '{ print $2 }' <<<"$identities")" >>"$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >>"$GITHUB_OUTPUT"
+      - name: App Store Connect API key
+        id: notary
+        if: steps.secrets.outputs.notarize == 'true'
+        shell: bash
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          key=$RUNNER_TEMP/notary/AuthKey.p8
+          mkdir -p "$RUNNER_TEMP/notary"
+          (umask 077 && printf '%s\n' "$APPLE_API_KEY_P8" >"$key")
+          echo "key=$key" >>"$GITHUB_OUTPUT"
+      - name: Build, sign, notarize and zip FastTagger.app
+        id: made
+        shell: bash
+        env:
+          SIGN: ${{ steps.secrets.outputs.sign }}
+          NOTARIZE: ${{ steps.secrets.outputs.notarize }}
+          IDENTITY: ${{ steps.keychain.outputs.identity }}
+          NOTARY_KEY: ${{ steps.notary.outputs.key }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          args=(--zip --out dist)
+          state="signed ad hoc (the MACOS_CERTIFICATE_* secrets are not set)"
+          if [[ $SIGN == true ]]; then
+            export CODESIGN_IDENTITY=$IDENTITY
+            state="signed with Developer ID, not notarized (the APPLE_API_* secrets are not set)"
+          fi
+          if [[ $NOTARIZE == true ]]; then
+            args+=(--notarize)
+            state="signed with Developer ID and notarized"
+          fi
+          tools/make_app.sh "${args[@]}"
+          echo "macOS: FastTagger.app $state"
+          echo "state=$state" >>"$GITHUB_OUTPUT"
+          echo "macOS: FastTagger.app $state" >>"$GITHUB_STEP_SUMMARY"
+      - name: Version and self-test of the app
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          program=dist/FastTagger.app/Contents/MacOS/fasttagger
+          said=$("$program" --version)
+          [[ $said == "fasttagger $VERSION" ]] || { echo "::error::--version says '$said'"; exit 1; }
+          mkdir -p parts
+          "$program" --selftest --json --report parts/selftest.json --data-dir "$RUNNER_TEMP/selftest"
+      # What codesign, the stapler and Gatekeeper say of the finished app, for the manifest.
+      - name: Signature check of the app
+        shell: bash
+        run: python3 -I tools/release_manifest.py mac-signing --app dist/FastTagger.app --out parts/signing.json
+      - name: Remove the keychain and the API key
+        if: always()
+        shell: bash
+        env:
+          KEYCHAIN: ${{ steps.keychain.outputs.keychain }}
+          NOTARY_KEY: ${{ steps.notary.outputs.key }}
+        run: |
+          [[ -z $KEYCHAIN ]] || security delete-keychain "$KEYCHAIN" || true
+          [[ -z $NOTARY_KEY ]] || rm -f -- "$NOTARY_KEY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: dist/FastTagger-*-macos.zip*
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parts-macos-arm64
+          path: parts/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Draft release
+    needs: [preflight, windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to make the draft release and upload its assets
+    steps:
+      # The tag's own tools, toolchain file and lock file, for the manifest.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: assets
+          merge-multiple: true
+      # One folder for each build job: its self-test and its signature check.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: parts-*
+          path: parts
+      - name: Manifest of the release
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          python3 -I tools/release_manifest.py make --version "$VERSION" --commit "$GITHUB_SHA" \
+            --run-id "$GITHUB_RUN_ID" --assets assets --parts parts
+      - name: Check the assets
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        working-directory: assets
+        run: |
+          windows=fasttagger-$VERSION-windows-x64.zip
+          macos=FastTagger-$VERSION-macos.zip
+          manifest=fasttagger-$VERSION-manifest.json
+          listed=$(ls)
+          expected=$(printf '%s\n' "$macos" "$macos.sha256" "$windows" "$windows.sha256" "$manifest" | LC_ALL=C sort)
+          [[ $(LC_ALL=C sort <<<"$listed") == "$expected" ]] ||
+            { echo "::error::the assets are: $listed"; exit 1; }
+          sha256sum --check --strict "$windows.sha256" "$macos.sha256"
+          python3 -I "$GITHUB_WORKSPACE/tools/release_manifest.py" check --version "$VERSION" --assets .
+          python3 -I - "$windows" "$macos" <<'EOF'
+          import sys, zipfile
+          windows, macos = sys.argv[1:]
+          names = sorted(zipfile.ZipFile(windows).namelist())
+          if names != ["LICENSE", "THIRD_PARTY_LICENSES", "fasttagger.exe"]:
+              sys.exit(f"{windows} holds {names}")
+          tops = {name.split("/")[0] for name in zipfile.ZipFile(macos).namelist()}
+          if tops != {"FastTagger.app"}:
+              sys.exit(f"{macos} holds {sorted(tops)} at its top")
+          EOF
+      - name: Draft release with the assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          WINDOWS_SIGNING: ${{ needs.windows.outputs.signing }}
+          MACOS_SIGNING: ${{ needs.macos.outputs.signing }}
+        run: |
+          tag=v$VERSION
+          {
+            echo "FastTagger $VERSION."
+            echo
+            echo "- Windows x64: \`fasttagger-$VERSION-windows-x64.zip\`, fasttagger.exe $WINDOWS_SIGNING."
+            echo "- macOS (Apple silicon): \`FastTagger-$VERSION-macos.zip\`, FastTagger.app $MACOS_SIGNING."
+            echo "- \`fasttagger-$VERSION-manifest.json\`: the component versions, the SHA-256 of the assets, the signature checks and the self-test of each platform."
+            echo
+            echo "Built from $GITHUB_SHA by the release workflow, run $GITHUB_RUN_ID."
+          } >"$RUNNER_TEMP/notes.md"
+          prerelease=()
+          [[ $VERSION != *-* ]] || prerelease=(--prerelease)
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            # A run again for the same tag replaces the assets of its draft, never of a published release.
+            [[ $draft == true ]] || { echo "::error::the release $tag is published already; its assets stay"; exit 1; }
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$tag" assets/* --clobber
+          else
+            gh release create "$tag" --draft --verify-tag "${prerelease[@]}" --title "FastTagger $VERSION" \
+              --notes-file "$RUNNER_TEMP/notes.md" assets/*
+          fi
+          echo "Draft release $tag: check it and publish it on GitHub." >>"$GITHUB_STEP_SUMMARY"

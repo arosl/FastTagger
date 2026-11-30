@@ -1,0 +1,4 @@
+# The toolchain every build, test and check of FastTagger uses.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
