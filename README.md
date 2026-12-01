@@ -13,6 +13,23 @@ FastTagger was inspired by FastPhotoTagger. It works the way that FastPhotoTagge
 keyword lists, the shortcuts, the Fast Tagger and the settings file. FastTagger is a separate
 project. It has no affiliation with FastPhotoTagger.
 
+## What it looks like
+
+The folder of photos on the left, and the preview and the keyword lists on the right. Tick a
+keyword to give it to the selected photos.
+
+![A folder of eight photos, with the preview and the keyword lists of the selected photo](docs/showcase/browse-dark.png)
+
+A larger view of one photo, next to its keywords:
+
+![One photo shown large, with its keywords and the keyword lists beside it](docs/showcase/larger-beside-light.png)
+
+Write the changes to all selected photos at one time. A check mark shows each photo that was written:
+
+![Eight selected photos with a check mark on each, after the write](docs/showcase/written-dark.png)
+
+See [Screenshots](docs/SCREENSHOTS.md) for more.
+
 ## Install
 
 The packages are available after the first public release. Until then,

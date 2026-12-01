@@ -4,6 +4,26 @@ The screenshots show the real FastTagger window, with generated photos and inven
 never show a real photo. The repository holds no image files: `.gitignore` blocks them. This file
 names the screenshots and tells how to make them.
 
+## The showcase
+
+The one exception (30 November 2026; SPEC.md §17.8): the pictures in [`showcase/`](showcase/) show
+the real window with eight photos of whale sharks that their author published for this purpose. They
+are illustrations of the application, not test fixtures, and no test reads them. They are added or
+replaced only by that decision, never by a test or a script. The window is 1380 by 900, without a display
+(`--headless`, the window's MCP server), on copies of the photos; the keywords Mexico, Isla Mujeres,
+Diving, GoPro12 and Whaleshark come from a small keyword list of places, activities, cameras and animals.
+
+| Picture | What it shows |
+|---|---|
+| [`browse-dark.png`](showcase/browse-dark.png), [`browse-light.png`](showcase/browse-light.png) | A folder of eight photos, one selected: the Preview, the keywords of the photo as chips, and the keyword list with its ticks. |
+| [`context-menu-dark.png`](showcase/context-menu-dark.png), [`context-menu-light.png`](showcase/context-menu-light.png) | The context menu of a photo. |
+| [`ticked-dark.png`](showcase/ticked-dark.png) | All eight selected, Whaleshark ticked in the list and not staged yet: "new", Change and Cancel. |
+| [`staged-dark.png`](showcase/staged-dark.png) | After Change: the pencils, "8 pending changes", "staged, not written". |
+| [`pending-dark.png`](showcase/pending-dark.png) | Pending Changes: the keywords that each photo will hold. |
+| [`written-dark.png`](showcase/written-dark.png) | After "Write Changed Metadata": the checks and "8 photos written." |
+| [`larger-beside-dark.png`](showcase/larger-beside-dark.png), [`larger-beside-light.png`](showcase/larger-beside-light.png) | The larger view next to the keyword panel. |
+| [`menu-dark.png`](showcase/menu-dark.png) | The menu. |
+
 ## Make the screenshots
 
 1. Build the test version of the window: `cargo build -p fasttagger --features ui-test`. This

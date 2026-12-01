@@ -1090,6 +1090,30 @@ const FORBIDDEN_EXTENSIONS: &[&str] = &[
     "svg", "ico", "icns", "xmp", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw", "mp4", "mov",
 ];
 
+/// The one exception (30 November 2026, SPEC.md §17.8): the showcase screenshots of the real
+/// window, PNG files directly in this folder.
+const SHOWCASE: &str = "docs/showcase/";
+
+/// Whether a tracked path is one of the showcase screenshots: a PNG directly in `SHOWCASE`.
+fn is_showcase_screenshot(path: &str) -> bool {
+    path.strip_prefix(SHOWCASE)
+        .is_some_and(|name| !name.contains('/') && name.to_lowercase().ends_with(".png"))
+}
+
+#[test]
+fn only_png_files_directly_in_the_showcase_are_excepted() {
+    assert!(is_showcase_screenshot("docs/showcase/browse-dark.png"));
+    for path in [
+        "docs/showcase/photo.jpg",
+        "docs/showcase/inner/browse-dark.png",
+        "docs/browse-dark.png",
+        "crates/docs/showcase/browse-dark.png",
+        "docs/showcase/browse-dark.png.xmp",
+    ] {
+        assert!(!is_showcase_screenshot(path), "{path}");
+    }
+}
+
 #[test]
 fn no_image_or_sidecar_file_is_tracked() {
     let root = common::repository_root();
@@ -1117,6 +1141,7 @@ fn no_image_or_sidecar_file_is_tracked() {
     );
     let offenders: Vec<&String> = paths
         .iter()
+        .filter(|path| !is_showcase_screenshot(path))
         .filter(|path| {
             let name = path.rsplit('/').next().unwrap_or(path);
             name.rsplit_once('.')
@@ -1128,8 +1153,9 @@ fn no_image_or_sidecar_file_is_tracked() {
         "image or sidecar files are tracked: {offenders:?}"
     );
     common::report(&format!(
-        "TRACKED-FILE CHECK RUN: {} tracked files, none is an image or a sidecar",
-        paths.len()
+        "TRACKED-FILE CHECK RUN: {} tracked files, none is an image or a sidecar but the {} showcase screenshots",
+        paths.len(),
+        paths.iter().filter(|path| is_showcase_screenshot(path)).count()
     ));
 }
 
