@@ -455,11 +455,13 @@ fn on_photo(place: usize) -> bool {
     std::thread::current().name() == Some(format!("photo {place}").as_str())
 }
 
-/// Waits until `flag` is set by another photo in flight, for a minute at most.
+/// Waits until `flag` is set by another photo in flight, for a quarter of an hour at most: the
+/// other side may write several photos with their folder checks on a slow network share, where a
+/// minute was too short.
 fn wait_for(flag: &(Mutex<bool>, Condvar), what: &str) {
     let (set, changed) = flag;
     let waited = changed
-        .wait_timeout_while(set.lock().unwrap(), Duration::from_secs(60), |set| !*set)
+        .wait_timeout_while(set.lock().unwrap(), Duration::from_secs(15 * 60), |set| !*set)
         .unwrap();
     assert!(!waited.1.timed_out(), "{what}");
 }
