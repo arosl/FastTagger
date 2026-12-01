@@ -7,7 +7,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/arosl/FastTagger/releases/download/v0.1.0/fasttagger-0.1.0-windows-x64.zip",
-            "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+            "hash": "b9f56f60d03362529b1a80ec2bab33aabd7d273c204eec2b82c097f6db2be927"
         }
     },
     "bin": "fasttagger.exe",

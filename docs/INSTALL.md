@@ -1,7 +1,7 @@
 # Install FastTagger
 
-The packages and the downloads are available after the first public release. Until then, build
-FastTagger from source (see [Build from source](../README.md#build-from-source)).
+The packages and the downloads are on the release page. You can also build FastTagger from source
+(see [Build from source](../README.md#build-from-source)).
 
 ## macOS
 
@@ -51,7 +51,7 @@ Use `scoop uninstall fasttagger` to remove it.
 If Scoop says `Can't shim 'fasttagger.exe': File doesn't exist`, your Windows does not follow the
 folder links of Scoop. Type `scoop config no_junction true`, then install again.
 
-Or install it with winget:
+Or install it with winget, when the package is in the winget community repository:
 
 ```powershell
 winget install arosl.FastTagger
@@ -69,7 +69,7 @@ With [Nix](https://nixos.org/download/) (flakes on), the flake of the repository
 from source. The first line names the repository:
 
 ```sh
-FASTTAGGER=git+ssh://git@github.com/arosl/FastTagger   # the repository
+FASTTAGGER=git+https://github.com/arosl/FastTagger   # the repository
 
 nix run "$FASTTAGGER"                                   # start FastTagger without an install
 nix run "$FASTTAGGER" -- /path/to/photos                # start it on a folder

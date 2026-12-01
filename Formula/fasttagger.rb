@@ -2,8 +2,10 @@
 class Fasttagger < Formula
   desc "Desktop app to tag photos with keywords, captions and titles"
   homepage "https://github.com/arosl/FastTagger"
+  url "https://github.com/arosl/FastTagger/archive/refs/tags/v0.1.0.tar.gz"
+  sha256 "c5a15308d3e1a683ef0fb069ec960d661f6175d4537f404ca9e2cf323c1d0298"
   license "MIT"
-  head "git@github.com:arosl/FastTagger.git", branch: "main", using: :git
+  head "https://github.com/arosl/FastTagger.git", branch: "main"
 
   depends_on "rust" => :build
 

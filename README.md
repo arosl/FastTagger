@@ -33,13 +33,12 @@ the menus, and the light look.
 
 ## Install
 
-The packages are available after the first public release. Until then,
-[build FastTagger from source](#build-from-source).
+You can also [build FastTagger from source](#build-from-source).
 
 - **macOS (Apple silicon), with Homebrew:** `brew tap arosl/fasttagger https://github.com/arosl/FastTagger`,
   then `brew trust --tap arosl/fasttagger`, then `brew install --cask fasttagger`.
 - **Windows x64, with Scoop:** `scoop bucket add fasttagger https://github.com/arosl/FastTagger`, then
-  `scoop install fasttagger`. Or with winget: `winget install arosl.FastTagger`.
+  `scoop install fasttagger`. Or with winget, when the package is in the winget community repository: `winget install arosl.FastTagger`.
 - **Linux and macOS, with Nix:** see [Linux and macOS with Nix](docs/INSTALL.md#linux-and-macos-with-nix).
 
 See [Install](docs/INSTALL.md) for downloads, the first start on macOS, updates and removal.
