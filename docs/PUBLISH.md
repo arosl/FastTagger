@@ -7,7 +7,8 @@ from source, works now over SSH.
 ## Enabling, once the repository is public
 
 1. Make the repository public.
-2. Push the release tag `vX.Y.Z` and publish the draft release that the release workflow makes
+2. Push the release tag `vX.Y.Z`. The release workflow builds the assets and publishes the release
+   when every build and check passes.
    Its Windows asset is `fasttagger-X.Y.Z-windows-x64.zip`, its macOS asset
    `FastTagger-X.Y.Z-macos.zip`.
 3. `tools/package_manifests.sh X.Y.Z`, then commit `bucket/`, `packaging/winget/`, `Casks/`,
@@ -84,21 +85,23 @@ else. A maintainer makes each release:
      notarization when their secrets are set (else signed ad hoc), then `--version` and `--selftest`
      of the app (JSON result kept) and what `codesign`, the stapler and `spctl` say of the app
      (`tools/release_manifest.py mac-signing`). `make_app.sh` refuses a test build too.
-   - **Draft release:** the manifest is made (see "The manifest" below), the five files are checked
+   - **Release:** the manifest is made (see "The manifest" below), the five files are checked
      (names, SHA-256 files, the zips' layouts, the manifest against the files) and put on a
-     **draft** release of the tag. Its notes say how each program is signed.
-4. Download the assets of the draft and check them. The runner of the workflow is not a clean
-   machine: install the Windows zip on one and run its self-test with
-   `tools/clean_machine_selftest.sh <zip> <record>` (an SSH destination of a standard account in
-   `FASTTAGGER_WIN_SSH`; the script refuses a machine where FastTagger was before). On a Mac, use a
-   new user account: unpack the app and run `FastTagger.app/Contents/MacOS/fasttagger --selftest`.
-   Then publish the draft on GitHub. Nothing is public before that.
+     draft release of the tag. When all of this passed, the workflow publishes the release. Its
+     notes say how each program is signed and, for a program that is not signed, what the user
+     does when the system warns.
+4. Check the published assets on a clean machine. The runner of the workflow is not one: install
+   the Windows zip on one and run its self-test with `tools/clean_machine_selftest.sh <zip> <record>`
+   (an SSH destination of a standard account in `FASTTAGGER_WIN_SSH`; the script refuses a machine
+   where FastTagger was before). On a Mac, use a new user account: unpack the app and run
+   `FastTagger.app/Contents/MacOS/fasttagger --selftest`. If a check fails, land the fix and make
+   the next version.
 5. Then the package managers: steps 3 and 4 of "Enabling" above.
 
 A run that fails makes no release. If the cause is outside the code (a secret, a service), correct it
 and run the failed jobs again from the Actions page. If the code must change, land the fix and make
-the next version (steps 1 and 2 again). A run again for a tag replaces the assets of its draft, and
-refuses to change a published release.
+the next version (steps 1 and 2 again). A run again for a tag that failed before publishing replaces
+the assets of its draft, and refuses to change a published release.
 
 The workflow uses the toolchain of `rust-toolchain.toml`, `Cargo.lock` as it is, no build cache and
 no optional feature. Its actions are pinned by commit. It needs no secret other than GitHub's own

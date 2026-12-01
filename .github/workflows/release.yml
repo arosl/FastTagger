@@ -1,6 +1,7 @@
 # The release build (SPEC.md §18.3): a pushed tag vX.Y.Z builds FastTagger for Windows x64 and macOS
-# arm64 (Intel Macs are not supported) and puts the assets on a draft GitHub release, which a maintainer
-# checks and publishes. It runs on nothing else: no push of a branch, no pull request.
+# arm64 (Intel Macs are not supported), puts the assets on a draft GitHub release and, when every build,
+# self-test and check passed, publishes it. A failed run publishes nothing. It runs on nothing else: no
+# push of a branch, no pull request.
 #
 # Assets (the Scoop bucket, the winget manifests and the Homebrew cask expect these names and layouts;
 # docs/PUBLISH.md):
@@ -352,12 +353,12 @@ jobs:
           retention-days: 7
 
   release:
-    name: Draft release
+    name: Release
     needs: [preflight, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # to make the draft release and upload its assets
+      contents: write # to make the release, upload its assets and publish it
     steps:
       # The tag's own tools, toolchain file and lock file, for the manifest.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -421,6 +422,14 @@ jobs:
             echo "- Windows x64: \`fasttagger-$VERSION-windows-x64.zip\`, fasttagger.exe $WINDOWS_SIGNING."
             echo "- macOS (Apple silicon): \`FastTagger-$VERSION-macos.zip\`, FastTagger.app $MACOS_SIGNING."
             echo "- \`fasttagger-$VERSION-manifest.json\`: the component versions, the SHA-256 of the assets, the signature checks and the self-test of each platform."
+            if [[ $WINDOWS_SIGNING == not* ]]; then
+              echo
+              echo "Windows: fasttagger.exe is not signed yet. If Windows says \"Windows protected your PC\", click **More info**, then **Run anyway**."
+            fi
+            if [[ $MACOS_SIGNING != *"and notarized"* ]]; then
+              echo
+              echo "macOS: FastTagger.app is not notarized yet. If macOS says that it cannot check the app, open **System Settings → Privacy & Security** and click **Open Anyway** below the message about FastTagger."
+            fi
             echo
             echo "Built from $GITHUB_SHA by the release workflow, run $GITHUB_RUN_ID."
           } >"$RUNNER_TEMP/notes.md"
@@ -435,4 +444,6 @@ jobs:
             gh release create "$tag" --draft --verify-tag "${prerelease[@]}" --title "FastTagger $VERSION" \
               --notes-file "$RUNNER_TEMP/notes.md" assets/*
           fi
-          echo "Draft release $tag: check it and publish it on GitHub." >>"$GITHUB_STEP_SUMMARY"
+          # Every asset is uploaded and every check above passed: publish.
+          gh release edit "$tag" --draft=false
+          echo "Release $tag published: https://github.com/$GH_REPO/releases/tag/$tag" >>"$GITHUB_STEP_SUMMARY"
