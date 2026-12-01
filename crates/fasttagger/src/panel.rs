@@ -418,7 +418,8 @@ impl App {
         ScrollArea::vertical()
             .id_salt("used last")
             .max_height(USED)
-            .auto_shrink(false)
+            // Wide as the panel, but only as high as the chips: a short list leaves no gap.
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
