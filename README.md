@@ -28,7 +28,7 @@ Write the changes to all selected photos at one time. A check mark shows each ph
 
 ![Eight selected photos with a check mark on each, after the write](docs/showcase/written-dark.png)
 
-See [the showcase](docs/SCREENSHOTS.md#the-showcase) for more: tick, stage, the pending changes,
+See [Screenshots](docs/SCREENSHOTS.md) for more: tick, stage, the pending changes,
 the menus, and the light look.
 
 ## Install
