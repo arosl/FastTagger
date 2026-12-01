@@ -76,6 +76,15 @@ fn is_committed(outcome: &FileOutcome) -> bool {
     matches!(outcome, FileOutcome::Committed { .. })
 }
 
+/// The photos of a batch whose outcome is not `expected`, each with its outcome: what a failed
+/// count of a large batch names, so that a rare failure on another machine says what it was.
+fn not_as_expected(
+    files: &[(String, FileOutcome)],
+    expected: impl Fn(&FileOutcome) -> bool,
+) -> Vec<&(String, FileOutcome)> {
+    files.iter().filter(|(_, outcome)| !expected(outcome)).collect()
+}
+
 fn is_interrupted(outcome: &FileOutcome) -> bool {
     matches!(outcome, FileOutcome::NeedsRecovery { .. })
 }
@@ -6664,7 +6673,12 @@ fn a_wrong_batch_is_restored(count: usize) {
     // The write may take hours on a slow share: its times are compared with this, not with now.
     let started_at = SystemTime::now();
     let written = lab.write();
-    assert_eq!(written.count(is_committed), count);
+    assert_eq!(
+        written.count(is_committed),
+        count,
+        "not committed: {:#?}",
+        not_as_expected(&written.files, is_committed)
+    );
     let write_time = started.elapsed();
     assert!(originals.iter().all(|(photo, bytes, _)| &read(photo) != bytes));
     // A write changes the photo's metadata, and nothing that the file system holds of it but the
@@ -6706,7 +6720,9 @@ fn a_wrong_batch_is_restored(count: usize) {
             report.conflicted(),
             report.failed()
         ),
-        (count, 0, 0, 0)
+        (count, 0, 0, 0),
+        "not restored: {:#?}",
+        not_as_expected(&report.files, is_committed)
     );
     for (i, (photo, bytes, before)) in originals.iter().enumerate() {
         assert!(&read(photo) == bytes, "{}: not byte for byte", photo.display());
