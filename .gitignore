@@ -18,8 +18,8 @@ tests/corpus/
 *.[aA][rR][wW]
 *.[oO][rR][fF]
 *.[rR][wW]2
-# The one exception (30 November 2026): the showcase screenshots of the real window in
-# docs/showcase/ (PNG only). See docs/SCREENSHOTS.md.
+# The one exception (SPEC.md §17.8): the showcase screenshots of the real window, PNG files
+# directly in docs/showcase/. See docs/SCREENSHOTS.md.
 !/docs/showcase/*.png
 # Build output
 target/

@@ -1090,14 +1090,15 @@ const FORBIDDEN_EXTENSIONS: &[&str] = &[
     "svg", "ico", "icns", "xmp", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw", "mp4", "mov",
 ];
 
-/// The one exception (30 November 2026, SPEC.md §17.8): the showcase screenshots of the real
-/// window, PNG files directly in this folder.
+/// The one exception (SPEC.md §17.8): the showcase screenshots of the real window, PNG files
+/// directly in this folder.
 const SHOWCASE: &str = "docs/showcase/";
 
-/// Whether a tracked path is one of the showcase screenshots: a PNG directly in `SHOWCASE`.
+/// Whether a tracked path is one of the showcase screenshots: a `.png` directly in `SHOWCASE`.
+/// Only the lower-case extension, as `.gitignore` lets only that one through.
 fn is_showcase_screenshot(path: &str) -> bool {
     path.strip_prefix(SHOWCASE)
-        .is_some_and(|name| !name.contains('/') && name.to_lowercase().ends_with(".png"))
+        .is_some_and(|name| !name.contains('/') && name.ends_with(".png"))
 }
 
 #[test]
@@ -1109,6 +1110,7 @@ fn only_png_files_directly_in_the_showcase_are_excepted() {
         "docs/browse-dark.png",
         "crates/docs/showcase/browse-dark.png",
         "docs/showcase/browse-dark.png.xmp",
+        "docs/showcase/browse-dark.PNG",
     ] {
         assert!(!is_showcase_screenshot(path), "{path}");
     }
