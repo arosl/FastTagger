@@ -38,7 +38,7 @@ use crate::theme;
 use crate::view::Geometry;
 use crate::worker::{Cmd, Evt, Review, SettingsFile, Stager, Status, Worker, WorkerConfig};
 use eframe::egui::{self, ColorImage, Context, TextureOptions};
-use fasttagger_core::commit::{ApiBackup, Resolution};
+use fasttagger_core::commit::{ApiBackup, FileOutcome, Resolution};
 use fasttagger_core::engine::{
     Configured, KeywordFileSetting, LibraryState, RestorableBatch, RestoreReport, SelectionField, SelectionView,
     StageReport, StagedTurn,
@@ -877,6 +877,11 @@ impl App {
 
     pub fn write_status(&self) -> &str {
         &self.write_status
+    }
+
+    /// The line under Change in the panel.
+    pub fn panel_note(&self) -> &str {
+        &self.panel.note
     }
 
     pub fn folder_status(&self) -> &str {
@@ -2568,6 +2573,16 @@ impl App {
         self.write_status = match &result {
             Ok(report) => write_summary(report),
             Err(e) => format!("Nothing was written: {}", e.message),
+        };
+        // The note under Change said what was staged. After a write that is no longer true.
+        self.panel.note = self.write_status.clone();
+        self.panel.note_problem = match &result {
+            Ok(report) => {
+                !report.not_started.is_empty()
+                    || report.unrecorded.is_some()
+                    || report.count(|o| !matches!(o, FileOutcome::Committed { .. } | FileOutcome::NoOp)) > 0
+            }
+            Err(_) => true,
         };
         if let Ok(report) = result {
             self.results = result_entries(&report.files, &report.not_started, false);

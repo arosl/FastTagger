@@ -1647,6 +1647,28 @@ fn groups_of_photos_are_tagged_from_the_keyword_list_one_after_the_other_and_one
 }
 
 #[test]
+fn the_line_under_change_does_not_say_staged_after_the_write() {
+    let data = tempfile::tempdir().unwrap();
+    use_list(data.path(), "together\n", Options::default());
+    let (photos, _) = tagged_folder();
+    let mut window = start(data.path());
+    window.choose_for("keywords");
+    window.open(photos.path());
+    window.key_with(Modifiers::COMMAND, Key::A);
+    window.until("all are read", |app| app.is_read() && app.selection().len() == 3);
+    window.tick("together");
+    window.click("Change");
+    window.until("it is staged", |app| app.pending_count() == 3 && !app.is_staging());
+    assert!(
+        window.app().panel_note().contains("not written yet"),
+        "{}",
+        window.app().panel_note()
+    );
+    assert_eq!(window.write(), "3 photos written.");
+    assert_eq!(window.app().panel_note(), "3 photos written.");
+}
+
+#[test]
 fn several_selected_photos_are_edited_together_each_keeping_its_own_values() {
     let data = tempfile::tempdir().unwrap();
     use_list(data.path(), "together\n", Options::default());
