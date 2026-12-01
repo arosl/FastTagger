@@ -426,7 +426,7 @@ fn a_field_with_another_iptc_tag_is_text_with_the_reason_for_a_heic_alone() {
 }
 
 /// The keyboard alone: Tab goes from the photos to the entry boxes and through them, a large box takes a line
-/// break, and Ctrl-S stages each field (a scenario of the Slint window's `gui.rs`, branch `slint`).
+/// break, and Ctrl-S stages each field (a scenario of the former Slint window's `gui.rs`).
 #[test]
 fn the_keyboard_alone_tabs_through_the_entry_boxes_and_stages() {
     let data = tempfile::tempdir().unwrap();
