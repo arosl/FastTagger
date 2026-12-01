@@ -50,6 +50,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --features fasttagger/ui-test -- -D warnings
       - name: The runtime of the oracle
         run: tools/fetch_runtime.sh
+      - name: The crates of every platform
+        # The repository tests run `cargo tree --offline` for the other platforms too.
+        run: cargo fetch --locked
       - name: cargo test
         run: cargo test --workspace --locked
       - name: cargo deny check (licences, sources, advisories)
