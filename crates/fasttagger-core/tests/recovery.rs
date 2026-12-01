@@ -6633,9 +6633,72 @@ fn kept_attributes(photo: &Path, permissions: bool) -> Kept {
     }
 }
 
+/// The steps of each photo's transactions in a batch, by the thread of the photo, as they came.
+type StepsSeen = Arc<Mutex<Vec<(String, Step, Instant)>>>;
+
+/// Notes the steps that tell how often a photo's transaction was made (`Step::Begun`) and how long
+/// its prepared file had its attributes, named streams too, before the replace call.
+fn note_tries(lab: &mut Lab) -> StepsSeen {
+    let seen = StepsSeen::default();
+    let into = seen.clone();
+    lab.engine.set_fault(Some(Box::new(move |step| {
+        if matches!(step, Step::Begun | Step::PreparedFlushed | Step::ReplaceCall) {
+            let photo = std::thread::current().name().unwrap_or_default().to_string();
+            into.lock().unwrap().push((photo, step, Instant::now()));
+        }
+        Ok(())
+    })));
+    seen
+}
+
+/// One line of the photos of a write or a restore (`what`) that were made anew, each with the
+/// times from its prepared file's attributes to its replace call; and forgets the steps. On a
+/// share from Windows a virus scanner that reads a new file's named stream makes the server
+/// refuse the replace for a moment, and the transaction is made anew: the line says how often
+/// that came, also in a batch that passed.
+fn tries_line(what: &str, seen: &StepsSeen) -> String {
+    let mut by_photo: std::collections::BTreeMap<String, Vec<(Step, Instant)>> = Default::default();
+    for (photo, step, at) in std::mem::take(&mut *seen.lock().unwrap()) {
+        by_photo.entry(photo).or_default().push((step, at));
+    }
+    let mut anew = Vec::new();
+    for (photo, steps) in &by_photo {
+        let tries = steps.iter().filter(|(step, _)| *step == Step::Begun).count();
+        if tries < 2 {
+            continue;
+        }
+        let mut attributes = None;
+        let mut waits = Vec::new();
+        for (step, at) in steps {
+            match step {
+                Step::Begun => attributes = None,
+                Step::PreparedFlushed => attributes = Some(*at),
+                _ => {
+                    if let Some(since) = attributes.take() {
+                        waits.push(format!("{} ms", at.duration_since(since).as_millis()));
+                    }
+                }
+            }
+        }
+        anew.push(format!("{photo} {tries} times ({})", waits.join(", ")));
+    }
+    format!(
+        "RECOVERY RUN: {what}: {} of {} photos made anew{}{}",
+        anew.len(),
+        by_photo.len(),
+        if anew.is_empty() {
+            ""
+        } else {
+            ", from the attributes to each replace call: "
+        },
+        anew.join("; ")
+    )
+}
+
 /// A wrong but valid edit of `count` photos in one action, then Restore batch.
 fn a_wrong_batch_is_restored(count: usize) {
-    let lab = Lab::new();
+    let mut lab = Lab::new();
+    let seen = note_tries(&mut lab);
     // No two photos have the same time, also where a time is stored in steps of two seconds.
     let time_of = |i: usize| long_ago() + Duration::from_secs(2 * i as u64);
     let mut originals = Vec::new();
@@ -6675,6 +6738,7 @@ fn a_wrong_batch_is_restored(count: usize) {
     // The write may take hours on a slow share: its times are compared with this, not with now.
     let started_at = SystemTime::now();
     let written = lab.write();
+    common::report(&tries_line("the write", &seen));
     assert_eq!(
         written.count(is_committed),
         count,
@@ -6715,6 +6779,7 @@ fn a_wrong_batch_is_restored(count: usize) {
         .engine
         .restore_batch(&batch.batch_id, &AtomicBool::new(false), &mut |_, _| {})
         .unwrap();
+    common::report(&tries_line("the restore", &seen));
     assert_eq!(
         (
             report.restored(),
