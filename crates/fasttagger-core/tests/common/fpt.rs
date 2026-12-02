@@ -86,6 +86,8 @@ const XMP_STEPS: &[&str] = &[
     "fpt43-D1-d1-13",
     "fpt43-D1-d1-14",
     "fpt43-D2-d2-03",
+    // The keyword alone is a new path for this photo, which holds the full one: both write it.
+    "fpt43-D2-d2-04",
     "fpt43-D2-d2-05",
     "fpt43-D2-d2-06",
     "fpt43-D2-d2-07",
@@ -223,18 +225,6 @@ const TYPED_PATHS: &[&str] = &[
     "fpt43-E1-e1-08",
 ];
 
-/// The steps in the chooser that tick a keyword below parents that are not ticked.
-const LONE_TICKS: &[&str] = &[
-    "fpt43-D1-d1-01",
-    "fpt43-D1-d1-05",
-    "fpt43-D1-d1-06",
-    "fpt43-D1-d1-07",
-    "fpt43-D1-d1-09",
-    "fpt43-D1-d1-10",
-    "fpt43-D2-d2-03",
-    "fpt43-D2-d2-04",
-];
-
 /// The steps in the chooser with synonyms of ticked keywords.
 const TICKED_SYNONYMS: &[&str] = &["fpt43-D1-d1-04", "fpt43-D1-d1-08"];
 
@@ -268,8 +258,9 @@ const CHOSEN_FLAT: &[&str] = &[
     "fpt43-E1-e1-06",
 ];
 
-/// The steps that leave other keywords in an IPTC block than FPT, by another rule.
-const OTHER_KEYWORDS: &[&str] = &[
+/// The same, and the steps of a keyword ticked below parents that are not ticked: there the keywords
+/// are FPT's, and the oracle's block differs from FPT's in the versions of its records (D13, D14).
+const OTHER_KEYWORDS_OR_RECORDS: &[&str] = &[
     "fpt43-B2-",
     "fpt43-D1-d1-01",
     "fpt43-D1-d1-04",
@@ -286,7 +277,33 @@ const OTHER_KEYWORDS: &[&str] = &[
     "fpt43-D1-d1-16",
     "fpt43-D2-d2-01",
     "fpt43-D2-d2-02",
-    "fpt43-D2-d2-03",
+    "fpt43-D2-d2-07",
+    "fpt43-D2-d2-08",
+    "fpt43-D2-d2-11",
+    "fpt43-D2-d2-12",
+    "fpt43-D2-d2-13",
+    "fpt43-D2-d2-14",
+    "fpt43-D2-d2-15",
+    "fpt43-D2-d2-16",
+    "fpt43-E1-e1-01",
+    "fpt43-E1-e1-04",
+    "fpt43-E1-e1-05",
+    "fpt43-E1-e1-06",
+    "fpt43-E1-e1-08",
+];
+
+/// The steps that leave other keywords in an IPTC block than FPT, by another rule.
+const OTHER_KEYWORDS: &[&str] = &[
+    "fpt43-B2-",
+    "fpt43-D1-d1-04",
+    "fpt43-D1-d1-08",
+    "fpt43-D1-d1-12",
+    "fpt43-D1-d1-13",
+    "fpt43-D1-d1-14",
+    "fpt43-D1-d1-15",
+    "fpt43-D1-d1-16",
+    "fpt43-D2-d2-01",
+    "fpt43-D2-d2-02",
     "fpt43-D2-d2-07",
     "fpt43-D2-d2-08",
     "fpt43-D2-d2-11",
@@ -458,7 +475,7 @@ pub const RULES: &[Rule] = &[
         name: "other-block-other-digest",
         rows: &["B6", "B7", "B12", "B13", "B16", "B18", "D13", "D14"],
         why: "the MD5 of a block in which these rows make a difference; what the difference is, its own rule says",
-        oracle: OTHER_KEYWORDS,
+        oracle: OTHER_KEYWORDS_OR_RECORDS,
         native: OTHER_KEYWORDS,
         allows: other_digest,
     },
@@ -491,9 +508,16 @@ pub const RULES: &[Rule] = &[
             "fpt43-B1-b-photo-04-no-iptc",
             "fpt43-B1-b-photo-08-no-iptc",
             "fpt43-C4-",
+            "fpt43-D1-d1-01",
             "fpt43-D1-d1-02",
             "fpt43-D1-d1-03",
+            "fpt43-D1-d1-05",
+            "fpt43-D1-d1-06",
+            "fpt43-D1-d1-07",
+            "fpt43-D1-d1-09",
+            "fpt43-D1-d1-10",
             "fpt43-D1-d1-11",
+            "fpt43-D2-d2-03",
             "fpt43-D2-d2-05",
             "fpt43-D2-d2-06",
             "fpt43-D2-d2-09",
@@ -542,14 +566,6 @@ pub const RULES: &[Rule] = &[
         oracle: &["fpt43-B2-", "fpt43-D1-d1-14"],
         native: &["fpt43-B2-", "fpt43-D1-d1-14"],
         allows: |case, m| is_paths(m) && as_written(case, m, chosen(case)),
-    },
-    Rule {
-        name: "chooser-writes-the-full-path",
-        rows: &["B6", "B7", "B12", "B17"],
-        why: "FPT's chooser leaves parents that are not ticked out of the path, and out of the flat list; FastTagger writes the full path",
-        oracle: LONE_TICKS,
-        native: LONE_TICKS,
-        allows: |case, m| (is_paths(m) || is_flat(m)) && as_written(case, m, chosen(case)),
     },
     Rule {
         name: "chooser-writes-synonyms-behind-each-path",
@@ -1086,11 +1102,6 @@ fn chosen_in_ours(case: &Case, choice: &Choice) -> Option<Lists> {
     let library = case.library.as_ref();
     let before = lists_before(case)?;
     let is_keyword = |n: &usize| library.nodes[*n].kind == Entry::Keyword;
-    // The path of a node, with or without its categories.
-    let path = |n: usize, categories: bool| -> Vec<usize> {
-        let chain = library.chain(n).into_iter();
-        chain.filter(|n| categories || is_keyword(n)).collect()
-    };
     let names = |nodes: &[usize]| -> Vec<&str> { nodes.iter().map(|n| library.nodes[*n].text.as_str()).collect() };
     let mut ticked: BTreeSet<usize> = BTreeSet::new();
     for tick in &choice.ticked {
@@ -1108,14 +1119,11 @@ fn chosen_in_ours(case: &Case, choice: &Choice) -> Option<Lists> {
     };
     let mut values = Vec::new();
     let mut in_none = Vec::new();
+    // The boxes that are ticked: what the photos hold and what was ticked, but what was unticked.
+    let mut boxes: BTreeSet<usize> = BTreeSet::new();
     for value in held {
-        let is_value = |n: &usize| match case.is_hierarchical() {
-            true => [true, false]
-                .iter()
-                .any(|with| names(&path(*n, *with)).join("|") == *value),
-            false => library.nodes[*n].text == *value,
-        };
-        let nodes: Vec<usize> = (0..library.nodes.len()).filter(is_keyword).filter(is_value).collect();
+        // B14: by its full path, or as a keyword written below unticked ones.
+        let nodes = library.nodes_of(value, case.is_hierarchical());
         if nodes.is_empty() {
             in_none.push(value);
         } else if !nodes.iter().all(|n| unticked.contains(n)) {
@@ -1123,9 +1131,14 @@ fn chosen_in_ours(case: &Case, choice: &Choice) -> Option<Lists> {
         }
         nodes.iter().for_each(|n| {
             ticked.remove(n);
+            if !unticked.contains(n) {
+                boxes.insert(*n);
+            }
         });
     }
-    // B6, B7, B12: the full path of each newly ticked keyword, in list order.
+    boxes.extend(&ticked);
+    // B6, B7, B12: for each newly ticked keyword, in list order, the path of the ticked keywords
+    // above it and itself, with the categories above it when they are included.
     for node in library.in_order().into_iter().filter(|n| ticked.contains(n)) {
         if !case.is_hierarchical() {
             push(&mut values, &library.nodes[node].text);
@@ -1133,7 +1146,8 @@ fn chosen_in_ours(case: &Case, choice: &Choice) -> Option<Lists> {
         }
         let of_category = |n: &usize| *n == node || (choice.options.categories && !is_keyword(n));
         for end in library.chain(node).into_iter().filter(of_category) {
-            let parts = path(end, choice.options.categories);
+            let in_path = |n: &usize| *n == end || boxes.contains(n) || (choice.options.categories && !is_keyword(n));
+            let parts: Vec<usize> = library.chain(end).into_iter().filter(in_path).collect();
             push(&mut values, &names(&parts).join("|"));
             for (at, part) in parts.iter().enumerate().filter(|_| choice.options.synonyms) {
                 for synonym in &library.nodes[*part].synonyms {

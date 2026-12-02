@@ -140,13 +140,10 @@ const GOLDEN_DIFFERENCES: &[GoldenDifference] = &[
         values: &["f1-16", "f2-13", "f2-14", "f2-15", "f5-01", "f5-02", "f5-06", "f5-07"],
     },
     GoldenDifference {
-        rows: &["B6", "B7", "B12"],
-        why: "FPT leaves parents that are not ticked out of a path, and writes synonyms of ticked keywords only, behind the branch",
+        rows: &["B6", "B12", "B14"],
+        why: "FPT writes the paths with a synonym behind the whole branch, and also writes the parents that opening ticked",
         tree: &[],
-        values: &[
-            "f2-01", "f2-03", "f2-04", "f2-06", "f2-07", "f2-08", "f2-09", "f2-11", "f2-16", "f3-05", "f3-14", "f4-06",
-            "f5-04", "f5-05",
-        ],
+        values: &["f2-06", "f2-08", "f3-14"],
     },
     GoldenDifference {
         rows: &["B14", "B15", "B16"],

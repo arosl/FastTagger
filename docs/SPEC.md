@@ -643,7 +643,13 @@ position**, not the text, so two equal names under different parents stay distin
 - Flat values are derived from paths. When a path goes, a component of it leaves the flat field
   too, unless a path that stays in the photo holds it. Flat keywords that come from no path stay. It
   is decided photo by photo and is a pending change of its own.
-- **Only what the user touches changes.** A newly chosen keyword is written with its full path.
+- **Only what the user touches changes.** A newly chosen keyword is written as FPT writes it: as the
+  path of the keywords above it whose boxes are ticked and itself, with the categories above it
+  when they are included. A keyword below keywords that are not ticked is written alone, in the
+  hierarchical and in the flat field. The keywords at the top of a list often only group it, and
+  are not keywords of the photo: they are written only when their boxes are ticked, by the user or
+  by "Include Parent Keywords". A value that a keyword wrote this way is found again as that
+  keyword when the chooser opens.
 - Source locations stay available in the AST for diagnostics. Provenance of each expanded output
   (an expansion inspector) is later work.
 

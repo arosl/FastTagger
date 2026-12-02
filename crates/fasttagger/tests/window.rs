@@ -1276,7 +1276,8 @@ fn the_keyword_panel_ticks_searches_follows_its_list_files_and_stages_the_choice
     assert!(!window.has(Role::CheckBox, "Telemark"));
     window.key(Key::Enter);
     window.tick("geyser");
-    assert_eq!(window.app().difference().0, ["nature|geyser"]);
+    // Below a keyword that is not ticked, it is written alone (SPEC.md §7.3).
+    assert_eq!(window.app().difference().0, ["geyser"]);
     // Without the search the branch is folded as it was, and its box says that something is ticked.
     window.go_into("Search the keyword lists");
     window.key_with(Modifiers::COMMAND, Key::A);
@@ -1291,10 +1292,7 @@ fn the_keyword_panel_ticks_searches_follows_its_list_files_and_stages_the_choice
     window.key(Key::Escape);
     window.tick("Telemark");
     assert!(window.ticked("Norway {Norge}"));
-    assert_eq!(
-        window.app().difference().0,
-        ["nature|geyser", "Norway", "Norway|Telemark"]
-    );
+    assert_eq!(window.app().difference().0, ["geyser", "Norway", "Norway|Telemark"]);
     // Cancel takes it back, and nothing was staged.
     window.click("Cancel");
     assert_eq!(window.app().difference(), (vec![], vec![]));
@@ -1397,7 +1395,7 @@ fn refused_ticks_come_back_on_lists_that_arrived_while_the_change_was_on_its_way
         window.turn_for(Duration::from_millis(10));
     }
     window.tick("Telemark");
-    assert_eq!(window.app().difference().0, ["Norway|Telemark"]);
+    assert_eq!(window.app().difference().0, ["Telemark"]);
     // In the new lists, Oslo has the place that Telemark had.
     std::fs::write(&list, "Norway\n\tTelemark\n\tOslo\n").unwrap();
     window.hold.arm_at(|seen| match seen {
@@ -1421,7 +1419,7 @@ fn refused_ticks_come_back_on_lists_that_arrived_while_the_change_was_on_its_way
         assert!(since.elapsed() < WAIT, "the new lists are shown");
         window.turn_for(Duration::from_millis(10));
     }
-    assert_eq!(window.app().difference().0, ["Norway|Telemark"]);
+    assert_eq!(window.app().difference().0, ["Telemark"]);
     assert!(window.ticked("Telemark"), "the tick is there on the new lists");
     assert!(!window.ticked("Oslo"));
 }
@@ -1556,7 +1554,8 @@ fn a_keyword_list_is_added_and_switched_off_for_this_run() {
         window.turn_for(Duration::from_millis(10));
     }
     window.tick("La Jolla");
-    assert_eq!(window.app().difference().0, ["Places|La Jolla"]);
+    // Below a keyword that is not ticked, it is written alone (SPEC.md §7.3).
+    assert_eq!(window.app().difference().0, ["La Jolla"]);
     window.click("Cancel");
     // It is in the settings.
     let engine = Engine::open(data.path()).unwrap();
@@ -1644,6 +1643,108 @@ fn groups_of_photos_are_tagged_from_the_keyword_list_one_after_the_other_and_one
         on_disk(photos.path()),
         pairs([("", "river;"), ("cenote;", "cenote;"), ("cenote;", "cenote;")])
     );
+}
+
+/// With every box off, a ticked keyword is written alone, in the paths and in the flat field: the
+/// category and the keywords above it that are not ticked stay out, as in FPT. A keyword above it is
+/// written where its box is ticked, by the user or by "Include Parent Keywords" (SPEC.md §7.3).
+#[test]
+fn with_every_box_off_a_ticked_keyword_is_written_without_what_is_above_it() {
+    let data = tempfile::tempdir().unwrap();
+    // Plain keywords at the top that only group the list, indented by one space, a keyword under two
+    // of them, and a category.
+    let list = "[Region]\n Andes\nPLACE\n Peru\n Chile\nTHING\n Car\nTOOL\n Car\n";
+    use_list(data.path(), list, Options::default());
+    let (photos, _) = tagged_folder();
+    let mut window = start(data.path());
+    window.open(photos.path());
+    window.select("IMG_00002.jpg");
+    window.until("it is read", App::is_read);
+    // The boxes above the keyword box are closed and the other fields folded away: every row of the
+    // tree is on screen, also below the keywords used last.
+    window.click("Preview box");
+    window.click("Information box");
+    window.click("Hide the other fields");
+    // The panel starts with the saved boxes: none is ticked.
+    let boxes = [
+        "Include Parent [Categories]",
+        "Include Parent Keywords",
+        "Include {Synonyms}",
+    ];
+    let options = |window: &mut Window, tick: Option<&str>| {
+        window.click("Options of the keyword lists");
+        if let Some(label) = tick {
+            window.tick(label);
+        }
+        let ticked: Vec<&str> = boxes.into_iter().filter(|label| window.ticked(label)).collect();
+        window.key(Key::Escape);
+        ticked
+    };
+    assert!(options(&mut window, None).is_empty());
+    window.tick("Andes");
+    window.tick("Peru");
+    assert_eq!(window.app().difference().0, ["Andes", "Peru"]);
+    // The category is written only while its box is ticked: also for a keyword that is ticked already.
+    assert_eq!(
+        options(&mut window, Some("Include Parent [Categories]")),
+        ["Include Parent [Categories]"]
+    );
+    assert_eq!(window.app().difference().0, ["Region", "Region|Andes", "Peru"]);
+    assert!(options(&mut window, Some("Include Parent [Categories]")).is_empty());
+    assert_eq!(window.app().difference().0, ["Andes", "Peru"]);
+    // A row for the paths and one for the flat field.
+    window.stage(2);
+
+    // A keyword above that the user ticks is written, and is a part of the path. (The chips of the
+    // keywords used last came above the tree: the frames after the selection lay it out again.)
+    window.select("IMG_00003.jpg");
+    window.until("it is read", App::is_read);
+    window.turn_for(Duration::from_millis(30));
+    window.tick("PLACE");
+    assert!(window.ticked("PLACE"));
+    window.tick("Peru");
+    assert_eq!(window.app().difference().0, ["PLACE", "PLACE|Peru"]);
+    // "Include Parent Keywords" ticks it with the keyword: the same.
+    window.click("Cancel");
+    assert_eq!(
+        options(&mut window, Some("Include Parent Keywords")),
+        ["Include Parent Keywords"]
+    );
+    window.tick("Peru");
+    assert!(window.ticked("PLACE"));
+    assert_eq!(window.app().difference().0, ["PLACE", "PLACE|Peru"]);
+    window.stage(4);
+    assert!(options(&mut window, Some("Include Parent Keywords")).is_empty());
+
+    // A keyword under two parents, written alone, is one value.
+    window.select("IMG_00001.jpg");
+    window.until("it is read", App::is_read);
+    window.turn_for(Duration::from_millis(30));
+    window.tick("Car");
+    assert_eq!(window.app().difference().0, ["Car"]);
+    window.stage(6);
+    assert_eq!(window.write(), "3 photos written.");
+    assert_eq!(
+        on_disk(photos.path()),
+        pairs([
+            ("Car;", "river; Car;"),
+            ("Andes; Peru;", "Andes; Peru;"),
+            ("PLACE; PLACE|Peru;", "PLACE; Peru;")
+        ])
+    );
+    // What was written is ticked again, and is not in the box of keywords that are in no list.
+    window.until("it is read", |app| app.is_read() && app.held() == ["Car"]);
+    // Both boxes of the tree, and the chip under "Used last".
+    let cars: Vec<_> = window
+        .harness
+        .query_all_by_role_and_label(Role::CheckBox, "Car")
+        .map(|node| node.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True))
+        .collect();
+    assert_eq!(cars, [true, true, true]);
+    window.select("IMG_00002.jpg");
+    window.until("it is read", |app| app.is_read() && app.held() == ["Andes", "Peru"]);
+    assert!(window.ticked("Andes") && window.ticked("Peru"));
+    assert_eq!(window.box_holds("Keywords that are in no list"), "");
 }
 
 #[test]

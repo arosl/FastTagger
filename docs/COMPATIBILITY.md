@@ -90,7 +90,7 @@ different. The main reasons are these:
 |---|---|---|
 | The keyword panel is always open. What you tick is staged when you select other photos, without Change. | The chooser opens with a right click. It stays open until Change or Cancel. | Tagging is the main task. Ticks are never lost. |
 | A keyword that only some of the selected photos have shows a dash. You can give it to all photos or remove it. | No mark. | You can see the state of each keyword. |
-| A newly ticked keyword is written with its full path, also below parents that are not ticked. The synonyms of each keyword on the path are added. | Writes a keyword below unticked parents without its path. Adds the synonyms of ticked keywords only. | The path is not lost. |
+| The paths with a synonym come directly after each path that holds its keyword. | Writes them after the whole branch of the keyword. | Each path is next to its synonyms. |
 | The chooser ticks only the keywords that the field holds. Values that are in no list, or that are a synonym, show in the `+` field. | Also ticks their parents, and Change then writes them. | Change does not add values. |
 | The chooser changes only what you tick or untick. | Writes the whole field again, also when you touch nothing. It can drop values. | An edit changes only what you change. |
 | The existing values keep their order. New values go after them. | Puts all values in the order of the list. | The order of a list is kept. |

@@ -409,13 +409,59 @@ impl Library {
         order
     }
 
-    /// The path of a node as it is written: the keywords from the top down, and the categories
-    /// among them only when they are included.
+    /// The full path of a node: the keywords from the top down, and the categories among them only
+    /// when they are included.
     fn components(&self, node: usize, categories: bool) -> Vec<usize> {
         self.chain(node)
             .into_iter()
             .filter(|n| categories || self.nodes[*n].kind == Kind::Keyword)
             .collect()
+    }
+
+    /// The path of a node as a tick writes it (SPEC.md §7.3; FPT's chooser): the keywords above it
+    /// that are ticked, the categories above it when they are included, and the node itself.
+    fn written_path(&self, node: usize, ticked: &dyn Fn(usize) -> bool, categories: bool) -> Vec<usize> {
+        self.chain(node)
+            .into_iter()
+            .filter(|n| {
+                *n == node
+                    || match self.nodes[*n].kind {
+                        Kind::Category => categories,
+                        _ => ticked(*n),
+                    }
+            })
+            .collect()
+    }
+
+    /// The keywords that a value of a field belongs to. In a flat field, the keywords of that name.
+    /// In a hierarchical field, the keywords whose full path the value is, with or without the
+    /// category names; or, where there is none, the keywords that the value ends with, behind some
+    /// of the names above them in their order, as a keyword ticked below unticked ones is written.
+    pub fn nodes_of(&self, value: &str, hierarchical: bool) -> Vec<usize> {
+        let choosable = || (0..self.nodes.len()).filter(|node| self.can_choose(*node));
+        if !hierarchical {
+            return choosable().filter(|node| self.nodes[*node].text == value).collect();
+        }
+        let parts: Vec<&str> = value.split('|').collect();
+        let names = |nodes: Vec<usize>| -> Vec<&str> { nodes.iter().map(|n| self.nodes[*n].text.as_str()).collect() };
+        let full = |node: &usize| {
+            [false, true]
+                .iter()
+                .any(|with| names(self.components(*node, *with)) == parts)
+        };
+        let exact: Vec<usize> = choosable().filter(full).collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        let Some((last, above)) = parts.split_last() else {
+            return Vec::new();
+        };
+        let ends_with = |node: &usize| {
+            let chain = self.chain(*node);
+            let mut higher = chain[..chain.len() - 1].iter();
+            self.nodes[*node].text == *last && above.iter().all(|name| higher.any(|n| self.nodes[*n].text == *name))
+        };
+        choosable().filter(ends_with).collect()
     }
 }
 
@@ -447,14 +493,27 @@ fn push_unique(list: &mut Vec<String>, value: String) {
 /// library, the chosen nodes and the options; the chosen nodes are taken in list order, whatever
 /// order they are given in. Nodes that cannot be chosen are skipped.
 ///
-/// - A chosen keyword is written as its full path (hierarchical) and as its own name (flat).
-/// - With `parents`, each keyword above it is written too: all partial paths, left to right.
-/// - With `categories`, category names are parts of the paths, and each category above a chosen
-///   keyword is written like a parent.
+/// - A chosen keyword is written as its path, of the chosen keywords above it and itself
+///   (hierarchical), and as its own name (flat). A keyword below keywords that are not chosen is
+///   written alone, as in FPT.
+/// - With `parents`, each keyword above it is chosen too: all partial paths, left to right.
+/// - With `categories`, the category names above a keyword are parts of its path, and each
+///   category above a chosen keyword is written like a parent.
 /// - With `synonyms`, every written path is written once more for each synonym of one of its
 ///   keywords, with the synonym in the keyword's place, and the flat list gets the synonyms of
 ///   the keywords it holds.
 pub fn expand(library: &Library, chosen: &[usize], options: Options) -> Expansion {
+    expand_ticked(
+        library,
+        chosen,
+        &|node| options.parents || chosen.contains(&node),
+        options,
+    )
+}
+
+/// [`expand`], with the boxes that are ticked: a keyword above a chosen one is a part of its path
+/// when its box is ticked, also when it is not chosen now.
+fn expand_ticked(library: &Library, chosen: &[usize], ticked: &dyn Fn(usize) -> bool, options: Options) -> Expansion {
     let mut expansion = Expansion::default();
     for node in library.in_order() {
         if !chosen.contains(&node) || !library.can_choose(node) {
@@ -468,7 +527,7 @@ pub fn expand(library: &Library, chosen: &[usize], options: Options) -> Expansio
             if !included {
                 continue;
             }
-            let parts = library.components(written, options.categories);
+            let parts = library.written_path(written, ticked, options.categories);
             let names: Vec<&str> = parts.iter().map(|part| library.nodes[*part].text.as_str()).collect();
             push_unique(&mut expansion.hierarchical, names.join("|"));
             push_unique(&mut expansion.flat, library.nodes[written].text.clone());
@@ -585,24 +644,7 @@ impl Chooser {
             opened_extra: String::new(),
         };
         for value in values {
-            let nodes: Vec<usize> = (0..library.nodes.len())
-                .filter(|node| library.can_choose(*node))
-                .filter(|node| {
-                    if hierarchical {
-                        // A path matches with or without its category names.
-                        [false, true].iter().any(|categories| {
-                            let names: Vec<&str> = library
-                                .components(*node, *categories)
-                                .iter()
-                                .map(|part| library.nodes[*part].text.as_str())
-                                .collect();
-                            names.join("|") == *value
-                        })
-                    } else {
-                        library.nodes[*node].text == *value
-                    }
-                })
-                .collect();
+            let nodes = library.nodes_of(value, hierarchical);
             if nodes.is_empty() {
                 chooser.extra.push_str(&format!("{value}; "));
                 chooser.held_extra.push(value.clone());
@@ -728,7 +770,9 @@ impl Chooser {
     ///
     /// A ticked box is exactly one written keyword: the keywords above a new tick are written
     /// because "Include Parent Keywords" ticked them, and unticking one of them takes it out
-    /// again. Categories have no box, so their option applies to every new tick.
+    /// again. The path of a new tick holds the keywords above it whose boxes are ticked, so a
+    /// keyword below unticked ones is written alone, as in FPT. Categories have no box, so their
+    /// option applies to every new tick.
     pub fn values(&self, library: &Library) -> Vec<String> {
         if self.fingerprint != library.fingerprint {
             return Vec::new();
@@ -748,7 +792,9 @@ impl Chooser {
             parents: false,
             ..self.options
         };
-        let expansion = expand(library, &new, options);
+        // A keyword above a new tick is a part of its path while its box is ticked.
+        let ticked = |node: usize| self.checked.get(node) == Some(&true);
+        let expansion = expand_ticked(library, &new, &ticked, options);
         for value in if self.hierarchical {
             expansion.hierarchical
         } else {
@@ -883,9 +929,32 @@ mod tests {
             let got = expand(&lib, &[cortland], options);
             assert_eq!(got.hierarchical, hierarchical, "hierarchical with {options:?}");
             assert_eq!(got.flat, flat, "flat with {options:?}");
+            // The flat field that the paths fill gets the same: what the boxes give.
+            assert_eq!(flatten(&got.hierarchical), flat, "flattened with {options:?}");
         };
-        // Nothing included: the full path, and the keyword itself.
-        expect(false, false, false, &["fruit|apple|cortland"], &["cortland"]);
+        // Nothing included: the keyword alone, as FPT writes a keyword below unticked ones.
+        expect(false, false, false, &["cortland"], &["cortland"]);
+        // Keywords above that are chosen too are parts of the path, with their synonyms: FPT's
+        // documented synonym case, the path once more with the synonym in apple's place.
+        let ticked = [
+            node(&lib, "Stuff To Eat/fruit"),
+            node(&lib, "Stuff To Eat/fruit/apple"),
+            cortland,
+        ];
+        let synonyms = Options {
+            synonyms: true,
+            ..Options::default()
+        };
+        let parents = Options {
+            parents: true,
+            ..synonyms
+        };
+        assert_eq!(expand(&lib, &ticked, synonyms), expand(&lib, &[cortland], parents));
+        let only_apple = expand(&lib, &[ticked[1], cortland], synonyms).hierarchical;
+        assert_eq!(
+            only_apple,
+            ["apple", "Malus pumila", "apple|cortland", "Malus pumila|cortland"]
+        );
         // FPT's documented case: all partial paths, left to right.
         expect(
             true,
@@ -894,22 +963,17 @@ mod tests {
             &["fruit", "fruit|apple", "fruit|apple|cortland"],
             &["fruit", "apple", "cortland"],
         );
-        // The category is written like a parent and is a part of the paths.
+        // The category is written like a parent and is a part of the paths; the keywords between
+        // are not chosen, and are not (FPT).
         expect(
             false,
             true,
             false,
-            &["Stuff To Eat", "Stuff To Eat|fruit|apple|cortland"],
+            &["Stuff To Eat", "Stuff To Eat|cortland"],
             &["Stuff To Eat", "cortland"],
         );
-        // FPT's documented synonym case: the path once more, with the synonym in apple's place.
-        expect(
-            false,
-            false,
-            true,
-            &["fruit|apple|cortland", "fruit|Malus pumila|cortland"],
-            &["cortland"],
-        );
+        // The synonym of a keyword that is not chosen is not written.
+        expect(false, false, true, &["cortland"], &["cortland"]);
         expect(
             true,
             true,
@@ -939,11 +1003,7 @@ mod tests {
             false,
             true,
             true,
-            &[
-                "Stuff To Eat",
-                "Stuff To Eat|fruit|apple|cortland",
-                "Stuff To Eat|fruit|Malus pumila|cortland",
-            ],
+            &["Stuff To Eat", "Stuff To Eat|cortland"],
             &["Stuff To Eat", "cortland"],
         );
         expect(
@@ -977,6 +1037,58 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_found_by_its_full_path_or_as_a_tick_below_unticked_keywords_writes_it() {
+        // Plain keywords at the top that only group the list, indented by one space, and a keyword
+        // under two of them.
+        let text = "PLACE\n Mexico\n Belize\nTHING\n Car\nTOOL\n Car\n[region]\n north\n  Yukon\n";
+        let lib = library(&[("groups.txt", text)]);
+        let mexico = node(&lib, "PLACE/Mexico");
+        let (thing_car, tool_car) = (node(&lib, "THING/Car"), node(&lib, "TOOL/Car"));
+        let yukon = node(&lib, "region/north/Yukon");
+        let paths = |value: &str| lib.nodes_of(value, true);
+        assert_eq!(paths("PLACE|Mexico"), [mexico]);
+        assert_eq!(paths("Mexico"), [mexico]);
+        assert_eq!(paths("Car"), [thing_car, tool_car]);
+        assert_eq!(paths("TOOL|Car"), [tool_car]);
+        assert_eq!(paths("north|Yukon"), [yukon]);
+        assert_eq!(paths("region|north|Yukon"), [yukon]);
+        assert_eq!(
+            paths("region|Yukon"),
+            [yukon],
+            "a category without the keywords between"
+        );
+        assert!(paths("Mexico|PLACE").is_empty(), "the names above are in their order");
+        assert!(paths("PLACE|Belize|Mexico").is_empty());
+        assert_eq!(paths("PLACE"), [node(&lib, "PLACE")]);
+        assert!(paths("region").is_empty(), "a category is no keyword");
+        assert_eq!(lib.nodes_of("Yukon", false), [yukon]);
+        assert!(lib.nodes_of("PLACE|Mexico", false).is_empty());
+        // A keyword whose full path the value is comes first.
+        let top = library(&[("top.txt", "Mexico\nPLACE\n Mexico\n")]);
+        assert_eq!(top.nodes_of("Mexico", true), [node(&top, "Mexico")]);
+        assert_eq!(top.nodes_of("PLACE|Mexico", true), [node(&top, "PLACE/Mexico")]);
+
+        // What a tick wrote is ticked again when the chooser opens, and stays as it is.
+        let none = Options::default();
+        let mut chooser = Chooser::open(&lib, &[], true, none);
+        chooser.toggle(&lib, mexico);
+        chooser.toggle(&lib, tool_car);
+        let written = chooser.values(&lib);
+        assert_eq!(written, ["Mexico", "Car"]);
+        let again = Chooser::open(&lib, &written, true, none);
+        assert!(again.checked[mexico] && again.checked[tool_car] && again.checked[thing_car]);
+        assert_eq!((again.values(&lib), again.extra.as_str()), (written, ""));
+        // A keyword above whose box is ticked is a part of the path: ticked now, or held.
+        let mut chooser = Chooser::open(&lib, &[], true, none);
+        chooser.toggle(&lib, node(&lib, "PLACE"));
+        chooser.toggle(&lib, mexico);
+        assert_eq!(chooser.values(&lib), ["PLACE", "PLACE|Mexico"]);
+        let mut held = Chooser::open(&lib, &["PLACE".to_string()], true, none);
+        held.toggle(&lib, node(&lib, "PLACE/Belize"));
+        assert_eq!(held.values(&lib), ["PLACE", "PLACE|Belize"]);
+    }
+
+    #[test]
     fn expansion_is_deterministic_and_in_list_order() {
         let lib = library(&[("a.txt", "Color\n Red\n Orange\nFruit\n Apple\n Orange\n")]);
         let (fruit_orange, red) = (node(&lib, "Fruit/Orange"), node(&lib, "Color/Red"));
@@ -989,10 +1101,17 @@ mod tests {
         let two = expand(&lib, &[red, fruit_orange, red], options);
         assert_eq!(one, two);
         assert_eq!(one.hierarchical, ["Color", "Color|Red", "Fruit", "Fruit|Orange"]);
-        // The same name under two parents is two keywords with two paths and one flat value.
-        let both = expand(&lib, &[fruit_orange, node(&lib, "Color/Orange")], Options::default());
-        assert_eq!(both.hierarchical, ["Color|Orange", "Fruit|Orange"]);
-        assert_eq!(both.flat, ["Orange"]);
+        // The same name under two parents is two keywords with two paths and one flat value; each
+        // written alone, they are one value.
+        let oranges = [fruit_orange, node(&lib, "Color/Orange")];
+        let both = expand(&lib, &oranges, options);
+        assert_eq!(both.hierarchical, ["Color", "Color|Orange", "Fruit", "Fruit|Orange"]);
+        assert_eq!(both.flat, ["Color", "Orange", "Fruit"]);
+        let alone = expand(&lib, &oranges, Options::default());
+        assert_eq!(
+            (alone.hierarchical, alone.flat),
+            (vec!["Orange".to_string()], vec!["Orange".to_string()])
+        );
         // A second library built from the same bytes is the same library.
         assert_eq!(
             lib,

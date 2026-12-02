@@ -64,7 +64,7 @@ impl Choice {
             .iter()
             .filter(|value| !field.common.contains(value))
             .flat_map(|value| {
-                let nodes = nodes_of(library, value, field.hierarchical);
+                let nodes = library.nodes_of(value, field.hierarchical);
                 nodes.into_iter().map(|node| (node, value.clone()))
             })
             .collect();
@@ -138,7 +138,7 @@ impl Choice {
             return;
         }
         let mut found = false;
-        for node in nodes_of(library, value, self.field.hierarchical) {
+        for node in library.nodes_of(value, self.field.hierarchical) {
             if self.chooser.checked.get(node) == Some(&true) {
                 self.chooser.checked[node] = false;
                 found = true;
@@ -341,29 +341,6 @@ pub fn first_unfolded(library: &Library) -> HashSet<usize> {
         .filter(|node| {
             let entry = &library.nodes[*node];
             !entry.children.is_empty() && (short || (entry.kind == Kind::Category && entry.parent.is_none()))
-        })
-        .collect()
-}
-
-/// The nodes that a value of a field belongs to, as the chooser matches them.
-pub fn nodes_of(library: &Library, value: &str, hierarchical: bool) -> Vec<usize> {
-    (0..library.nodes.len())
-        .filter(|node| library.can_choose(*node))
-        .filter(|node| {
-            if !hierarchical {
-                return library.nodes[*node].text == value;
-            }
-            let path = |categories: bool| -> String {
-                let names: Vec<&str> = library
-                    .chain(*node)
-                    .iter()
-                    .map(|part| &library.nodes[*part])
-                    .filter(|part| categories || part.kind == Kind::Keyword)
-                    .map(|part| part.text.as_str())
-                    .collect();
-                names.join("|")
-            };
-            path(false) == value || path(true) == value
         })
         .collect()
 }
@@ -708,15 +685,5 @@ mod tests {
         assert_eq!(used, [one("c"), one("d"), one("a"), one("b")]);
         remember(&mut used, (0..20).map(|n| one(&n.to_string())).collect());
         assert_eq!(used.len(), USED_LAST);
-    }
-
-    #[test]
-    fn the_nodes_of_a_path_are_found_with_and_without_its_categories() {
-        let library = library(LIST);
-        let wyoming = node(&library, "Wyoming");
-        assert_eq!(nodes_of(&library, "USA|Wyoming", true), [wyoming]);
-        assert_eq!(nodes_of(&library, "places|USA|Wyoming", true), [wyoming]);
-        assert!(nodes_of(&library, "Wyoming", true).is_empty());
-        assert_eq!(nodes_of(&library, "Wyoming", false), [wyoming]);
     }
 }
