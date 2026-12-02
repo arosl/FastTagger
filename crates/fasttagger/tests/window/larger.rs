@@ -1,7 +1,7 @@
 //! The larger photo view, FPT's single-image view (SPEC.md §3.2), with Ctrl-O (§3.8).
 
 use super::*;
-use eframe::egui::{PointerButton, Pos2, Theme, pos2, vec2};
+use eframe::egui::{PointerButton, Pos2, Theme, ViewportId, pos2, vec2};
 use fasttagger::photo::LargerView;
 
 impl Window {
@@ -78,6 +78,46 @@ impl Window {
     fn picture_middle(&self, name: &str) -> Pos2 {
         let label = format!("The photo {name}");
         self.harness.get_by_role_and_label(Role::Image, &label).rect().center()
+    }
+
+    /// The Back button of a mouse (on Windows XButton1), pressed and released over this place.
+    pub(super) fn mouse_back(&mut self, at: Pos2) {
+        self.harness.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            self.harness.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Extra1,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        self.harness.step();
+    }
+
+    /// "Back to the photos" is in the view's bar, on screen as a whole, before every other button of the
+    /// bar (at their left, or above them where they have a row of their own) and over none of them, and
+    /// above the photo.
+    fn back_comes_first(&self, name: &str, place: &str) {
+        let back = self.harness.get_by_role_and_label(Role::Button, "Back to the photos");
+        assert!(!back.accesskit_node().is_disabled(), "{place}: it can be used");
+        let back = back.rect();
+        let screen = self.harness.ctx.content_rect();
+        assert!(
+            screen.contains_rect(back),
+            "{place}: {back:?} is on the screen {screen:?}"
+        );
+        for other in ["Previous photo", "Next photo", "Zoom to fit", "Zoom to 100 %"] {
+            let rect = self.harness.get_by_role_and_label(Role::Button, other).rect();
+            assert!(
+                (back.right() < rect.left() || back.bottom() < rect.top()) && !back.intersects(rect),
+                "{place}: {back:?} comes before {other} {rect:?}"
+            );
+        }
+        let photo = self
+            .harness
+            .get_by_role_and_label(Role::Image, &format!("The photo {name}"))
+            .rect();
+        assert!(back.bottom() <= photo.top(), "{place}: it covers nothing of the photo");
     }
 
     fn appearance(&mut self, theme: Theme) {
@@ -611,6 +651,144 @@ fn ctrl_o_shows_the_photo_beside_the_keywords(theme: Theme) {
     for (entry, original) in window.app().entries().iter().zip(&originals) {
         assert!(&read(&entry.path) == original, "{} was changed", entry.name);
     }
+}
+
+/// The way back to all the photos for a user of the mouse, who must not take the close button of the
+/// window for it: "Back to the photos" is the first thing of the view's bar, in the smallest window, an
+/// ordinary one, a maximised one and one on the whole screen, beside the panel and in the whole window.
+/// It leaves the photos selected as Esc does. The Back button of the mouse is Esc: one step back.
+fn the_way_back_to_the_photos_is_there_for_the_mouse(theme: Theme) {
+    let data = tempfile::tempdir().unwrap();
+    use_list(data.path(), "glacier\nvalley\n", Options::default());
+    let (photos, _) = tagged_folder();
+    let mut window = start(data.path());
+    window.open(photos.path());
+    window.appearance(theme);
+    // The smallest window that main.rs allows, an ordinary one, a maximised one, and the whole screen.
+    let sizes = [
+        ("the smallest window", vec2(900.0, 560.0), false, false),
+        ("an ordinary window", vec2(1400.0, 900.0), false, false),
+        ("a maximised window", vec2(1920.0, 1040.0), true, false),
+        ("the whole screen", vec2(2560.0, 1440.0), false, true),
+    ];
+    for (place, size, maximized, fullscreen) in sizes {
+        window.harness.set_size(size);
+        let root = window
+            .harness
+            .input_mut()
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default();
+        (root.maximized, root.fullscreen) = (Some(maximized), Some(fullscreen));
+        window.until("the photos are read", App::is_read);
+
+        // Ctrl-O, beside the panel.
+        window.click_photo("IMG_00002.jpg", Modifiers::NONE);
+        window.ctrl_o();
+        window.until_viewed("IMG_00002.jpg");
+        assert!(window.view().beside);
+        window.back_comes_first("IMG_00002.jpg", place);
+        window.key(Key::ArrowRight);
+        window.until_viewed("IMG_00003.jpg");
+        window.click("Back to the photos");
+        assert!(!window.is_viewing(), "{place}: beside the panel, back to the photos");
+        assert_eq!((window.app().page(), window.app().selection()), (Page::Browse, vec![2]));
+        assert!(
+            window.has(Role::Button, "Write Changed Metadata"),
+            "the photos are there"
+        );
+
+        // A double click on a photo of the grid: the whole window.
+        window.until("the photo is read", App::is_read);
+        window.double_click_photo("IMG_00001.jpg", Modifiers::NONE);
+        window.until_viewed("IMG_00001.jpg");
+        assert!(!window.view().beside);
+        window.back_comes_first("IMG_00001.jpg", place);
+        window.key(Key::ArrowRight);
+        window.until_viewed("IMG_00002.jpg");
+        window.click("Back to the photos");
+        assert!(
+            !window.is_viewing(),
+            "{place}: from the whole window, back to the photos"
+        );
+        assert_eq!(window.app().selection(), [1], "the photo seen last, as after Esc");
+    }
+
+    // The button leaves the photos as Esc does, by each way that opens the view.
+    window.until("the photo is read", App::is_read);
+    let leave = |window: &mut Window, how: &str| match how {
+        "Esc" => window.key(Key::Escape),
+        "the button" => window.click("Back to the photos"),
+        _ => {
+            let at = window.picture_middle(&window.view().name);
+            window.mouse_back(at);
+        }
+    };
+    for how in ["Esc", "the button", "the Back button of the mouse"] {
+        window.click_photo("IMG_00001.jpg", Modifiers::NONE);
+        window.until("the photo is read", App::is_read);
+        window.double_click_photo("IMG_00001.jpg", Modifiers::NONE);
+        window.until_viewed("IMG_00001.jpg");
+        window.key(Key::ArrowRight);
+        window.until_viewed("IMG_00002.jpg");
+        window.key(Key::ArrowRight);
+        window.until_viewed("IMG_00003.jpg");
+        leave(&mut window, how);
+        assert!(!window.is_viewing(), "{how} closes the view");
+        assert_eq!(window.app().selection(), [2], "{how}: the photo seen last is selected");
+        window.until("the photo is read", App::is_read);
+        window.ctrl_o();
+        window.until_viewed("IMG_00003.jpg");
+        window.key(Key::ArrowLeft);
+        window.until_viewed("IMG_00002.jpg");
+        leave(&mut window, how);
+        assert!(!window.is_viewing(), "{how} closes the view beside the panel");
+        assert_eq!(
+            window.app().selection(),
+            [1],
+            "{how}: the selection went with the photos"
+        );
+        window.until("the photo is read", App::is_read);
+    }
+
+    // Beside the panel and then in the whole window: Esc and the Back button of the mouse go back one
+    // step, to the panel; the button goes back to all the photos.
+    window.ctrl_o();
+    window.until_viewed("IMG_00002.jpg");
+    let at = window.picture_middle("IMG_00002.jpg");
+    window.double_click_at(at, Modifiers::NONE);
+    assert!(!window.view().beside);
+    let at = window.picture_middle("IMG_00002.jpg");
+    window.mouse_back(at);
+    assert!(window.view().beside, "the mouse's Back goes back one step, as Esc does");
+    // Also over the keyword panel.
+    let at = window
+        .harness
+        .get_by_role_and_label(Role::TextInput, "Search the keyword lists")
+        .rect()
+        .center();
+    window.mouse_back(at);
+    assert!(!window.is_viewing());
+    window.until("the photo is read", App::is_read);
+    window.ctrl_o();
+    window.until_viewed("IMG_00002.jpg");
+    let at = window.picture_middle("IMG_00002.jpg");
+    window.double_click_at(at, Modifiers::NONE);
+    assert!(!window.view().beside);
+    window.click("Back to the photos");
+    assert!(!window.is_viewing(), "the button goes back to all the photos at once");
+    assert_eq!(window.app().selection(), [1]);
+    window.all_are_named("the photos after the larger view");
+}
+
+#[test]
+fn the_way_back_to_the_photos_is_there_for_the_mouse_in_the_light_look() {
+    the_way_back_to_the_photos_is_there_for_the_mouse(Theme::Light);
+}
+
+#[test]
+fn the_way_back_to_the_photos_is_there_for_the_mouse_in_the_dark_look() {
+    the_way_back_to_the_photos_is_there_for_the_mouse(Theme::Dark);
 }
 
 #[test]

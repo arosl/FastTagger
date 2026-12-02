@@ -16,7 +16,8 @@ pub(crate) use crate::zoom::Zoom;
 use crate::zoom::{self, Change, Zooming};
 use eframe::egui::{
     self, Align, CentralPanel, CursorIcon, Event, EventFilter, FontFamily, FontId, Frame, Id, Key, Layout, Margin,
-    Modifiers, Panel, Pos2, Rect, Response, Role, Sense, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Modifiers, Panel, PointerButton, Pos2, Rect, Response, Role, Sense, TextureHandle, Ui, Vec2, WidgetInfo, pos2,
+    vec2,
 };
 use fasttagger_core::thumbs::{FULL, Thumb, ThumbKey, ThumbStats, ThumbnailService};
 
@@ -456,6 +457,11 @@ impl App {
     pub(crate) fn larger_view_window(&mut self, ui: &mut Ui) {
         let Some(mut viewing) = self.viewing.take() else { return };
         let mut asks = Vec::new();
+        // The Back button of the mouse (on Windows XButton1) is Esc, wherever the pointer is.
+        let back = ui.input(|input| input.pointer.button_pressed(PointerButton::Extra1));
+        if back && !egui::Popup::is_any_open(ui.ctx()) {
+            asks.push(Ask::Close);
+        }
         if viewing.show.is_some() {
             self.slideshow_window(ui, &mut viewing, &mut asks);
         } else {
@@ -500,34 +506,65 @@ impl App {
             }
             buttons.push(response);
         };
-        ui.horizontal(|ui| {
-            button(theme::button(ui, "Back to the photos", true), Ask::Leave);
-            ui.add_space(6.0);
-            let name = self.entries().get(viewing.at).map(|entry| entry.name.as_str());
-            let title = format!("{}   {}", name.unwrap_or_default(), self.photo_position(viewing.at));
+        let name = self.entries().get(viewing.at).map(|entry| entry.name.as_str());
+        let title = format!("{}   {}", name.unwrap_or_default(), self.photo_position(viewing.at));
+        // How wide the buttons at the right were in the last frame. Where they do not fit beside the way
+        // back and a part of the title (the smallest window, beside the panel), they get a row below.
+        let id = Id::unique("larger view tools");
+        let tools = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or_default();
+        let tools_at = |ui: &mut Ui, button: &mut dyn FnMut(Response, Ask), with_title: bool| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let there = viewing.picture.is_some();
-                let zoom = viewing.zooming.zoom;
-                let full = theme::button(ui, "Zoom to 100 %", there && zoom != Zoom::Pixels(1.0));
-                button(full, Ask::Full);
-                let fit = theme::button(ui, "Zoom to fit", there && zoom != Zoom::Fit);
-                button(fit, Ask::Fit);
-                // As wide whatever it says: nothing beside it moves.
-                let level = egui::RichText::new(viewing.zooming.level()).color(colors(ui).quiet);
-                ui.add_sized(vec2(52.0, 20.0), egui::Label::new(level));
-                let last = viewing.at + 1 >= self.entries().len();
-                button(theme::icon_button(ui, Icon::Right, "Next photo", !last), Ask::Step(1));
-                let first = viewing.at == 0;
-                button(
-                    theme::icon_button(ui, Icon::Left, "Previous photo", !first),
-                    Ask::Step(-1),
-                );
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    theme::elided(ui, theme::strong(title, TITLE));
-                });
+                self.larger_view_tools(ui, viewing, button);
+                let width = ui.min_rect().width();
+                if (width - tools).abs() > 0.5 {
+                    ui.data_mut(|data| data.insert_temp(id, width));
+                    ui.ctx()
+                        .request_discard("the buttons of the larger view changed their width");
+                }
+                if with_title {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        theme::elided(ui, theme::strong(title.clone(), TITLE));
+                    });
+                }
             });
+        };
+        let mut one_row = true;
+        ui.horizontal(|ui| {
+            // The way back is the first thing of the bar, also in the smallest window: a user of the mouse
+            // must not take the close button of the window for it.
+            button(back_to_the_photos(ui), Ask::Leave);
+            ui.add_space(6.0);
+            one_row = ui.available_width() >= tools + 120.0;
+            if one_row {
+                tools_at(ui, &mut button, true);
+            } else {
+                theme::elided(ui, theme::strong(title.clone(), TITLE));
+            }
         });
+        if !one_row {
+            ui.horizontal(|ui| tools_at(ui, &mut button, false));
+        }
         buttons
+    }
+
+    /// The buttons of the view that step and zoom, from the right.
+    fn larger_view_tools(&self, ui: &mut Ui, viewing: &Viewing, button: &mut dyn FnMut(Response, Ask)) {
+        let there = viewing.picture.is_some();
+        let zoom = viewing.zooming.zoom;
+        let full = theme::button(ui, "Zoom to 100 %", there && zoom != Zoom::Pixels(1.0));
+        button(full, Ask::Full);
+        let fit = theme::button(ui, "Zoom to fit", there && zoom != Zoom::Fit);
+        button(fit, Ask::Fit);
+        // As wide whatever it says: nothing beside it moves.
+        let level = egui::RichText::new(viewing.zooming.level()).color(colors(ui).quiet);
+        ui.add_sized(vec2(52.0, 20.0), egui::Label::new(level));
+        let last = viewing.at + 1 >= self.entries().len();
+        button(theme::icon_button(ui, Icon::Right, "Next photo", !last), Ask::Step(1));
+        let first = viewing.at == 0;
+        button(
+            theme::icon_button(ui, Icon::Left, "Previous photo", !first),
+            Ask::Step(-1),
+        );
     }
 
     pub(crate) fn larger_view_picture(
@@ -619,6 +656,12 @@ impl App {
             painter.galley(place.min, galley, c.text);
         }
     }
+}
+
+/// "Back to the photos" of the larger view and of the slideshow: on the accent, with its keys.
+pub(crate) fn back_to_the_photos(ui: &mut Ui) -> Response {
+    theme::back_button(ui, "Back to the photos")
+        .on_hover_text("Back to all the photos. Esc or the Back button of the mouse goes back too.")
 }
 
 /// The keys of the view: FPT's, the zoom's ([`zoom::keys`]: Shift with an arrow key moves a zoomed

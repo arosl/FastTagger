@@ -254,7 +254,10 @@ fn it_plays_from_the_start_without_buttons_and_one_photo_is_a_slideshow_too() {
     window.until_slide("IMG_00001.jpg", "1 of 1");
     window.turn_for(Duration::from_millis(300));
     assert_eq!(window.slides().position, "1 of 1");
-    window.key(Key::Escape);
+    // Without buttons, the Back button of the mouse ends it, as Esc does.
+    let middle = window.harness.ctx.content_rect().center();
+    window.mouse_back(middle);
+    assert!(window.app().slideshow().is_none());
 }
 
 #[test]

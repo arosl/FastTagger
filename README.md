@@ -120,6 +120,9 @@ there.
   reference photo, or to rename photos by the date taken. Other forms export to a CSV file, import
   keywords from a CSV file and validate photos.
 - The **slideshow** (Space) shows the selected photos one after the other.
+- A double click on a photo shows it in the whole window. To go back to all the photos, click
+  **Back to the photos** at the top left, press Esc, or press the Back button of the mouse. The
+  close button of the window closes FastTagger.
 - Ctrl-Shift-L and Ctrl-Shift-R turn the selected photos. FastTagger stages the turn, as it does
   for keywords.
 - A right click on a photo opens a menu: rename, move, delete, copy the path, show in folder.

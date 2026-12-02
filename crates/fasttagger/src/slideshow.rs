@@ -8,7 +8,7 @@
 //! Tagger stages as it always does; an export writes new files only, into a folder that it makes.
 
 use crate::app::{About, App, Arrived, Page, Post};
-use crate::photo::{Ask, READING, Viewing, Zoom};
+use crate::photo::{Ask, READING, Viewing, Zoom, back_to_the_photos};
 use crate::raster;
 use crate::text::{file_name, sentence};
 use crate::theme::{self, Icon, TITLE, colors};
@@ -536,7 +536,7 @@ impl App {
             buttons.push(response);
         };
         ui.horizontal(|ui| {
-            button(theme::button(ui, "Back to the photos", true), Ask::Close);
+            button(back_to_the_photos(ui), Ask::Close);
             ui.add_space(6.0);
             let first = show.at == 0;
             button(

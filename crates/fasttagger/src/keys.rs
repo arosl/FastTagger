@@ -193,7 +193,10 @@ pub const LIST: &[(&str, &[(Shown, &str)])] = &[
             ),
             (Shown::Words("Up, Down, Space"), "Slideshow: play, wait, the other"),
             (Shown::Words("Ctrl-F"), "Slideshow: the Fast Tagger"),
-            (Shown::Words("Esc"), "Back, one step at a time"),
+            (
+                Shown::Words("Esc, the Back button of the mouse"),
+                "Back, one step at a time",
+            ),
         ],
     ),
     (

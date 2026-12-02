@@ -313,6 +313,40 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> Respon
     response.on_hover_text(name)
 }
 
+/// The way back from a view that fills the window: an arrow and a text on the accent, at the start of
+/// its bar, so that a user of the mouse sees it before the close button of the window.
+pub fn back_button(ui: &mut Ui, text: &str) -> Response {
+    let c = colors(ui);
+    let galley = WidgetText::from(strong(text, BODY)).into_galley(ui, None, f32::INFINITY, TextStyle::Button);
+    let arrow = 14.0;
+    let size = vec2(12.0 + arrow + 8.0 + galley.size().x + 14.0, 32.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    if ui.is_rect_visible(rect) {
+        let lighter = |by: f32| c.accent.lerp_to_gamma(c.text, by);
+        let fill = if response.is_pointer_button_down_on() {
+            lighter(0.26)
+        } else if response.hovered() {
+            lighter(0.14)
+        } else {
+            c.accent
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 6.0, fill);
+        if response.has_focus() {
+            painter.rect_stroke(rect, 6.0, Stroke::new(2.0, c.text), StrokeKind::Outside);
+        }
+        let icon = Rect::from_center_size(
+            pos2(rect.left() + 12.0 + arrow / 2.0, rect.center().y),
+            Vec2::splat(arrow),
+        );
+        paint_icon(painter, Icon::Back, icon, c.on_accent);
+        let at = pos2(icon.right() + 8.0, rect.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, c.on_accent);
+    }
+    response
+}
+
 /// A short word on a coloured ground: a state.
 pub fn pill(ui: &mut Ui, text: &str, ink: Color32, ground: Color32) -> Response {
     let galley = WidgetText::from(strong(text, SMALL)).into_galley(ui, None, f32::INFINITY, TextStyle::Small);
@@ -366,6 +400,8 @@ pub fn paint_tick(painter: &Painter, rect: Rect, ticked: bool, partly: bool, ena
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Folder,
+    /// An arrow to the left: back.
+    Back,
     Left,
     Right,
     Up,
@@ -407,6 +443,10 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, ink: Color32) {
             ];
             let points: Vec<Pos2> = outline.iter().map(|(x, y)| at(*x, *y)).collect();
             painter.add(egui::Shape::closed_line(points, stroke));
+        }
+        Icon::Back => {
+            line(&[(0.94, 0.5), (0.08, 0.5)]);
+            line(&[(0.44, 0.14), (0.08, 0.5), (0.44, 0.86)]);
         }
         Icon::Left => line(&[(0.64, 0.14), (0.3, 0.5), (0.64, 0.86)]),
         Icon::Right => line(&[(0.36, 0.14), (0.7, 0.5), (0.36, 0.86)]),
