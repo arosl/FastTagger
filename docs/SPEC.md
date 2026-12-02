@@ -773,7 +773,21 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
 - They are in a versioned backup area that FastTagger manages, **on the destination file system**,
   never inside the disposable cache. **If a verified backup can't be created, the write is
   blocked.**
-- **They are not removed automatically.** Retention policies are later work.
+- **A setting decides whether a committed write keeps its copy** ("Keep a copy of each original
+  after a write"; **on by default**). With it on, nothing removes a retained original automatically.
+  With it off, the copy of a committed write is removed once the commit is durable: the journal
+  says `COMMITTED`, the photo was verified, and the photo and its folder were forced to the disk.
+  The record of the removal is forced to the disk before the file goes.
+  - The setting never removes a copy that a failed, interrupted or unsettled transaction holds
+    (recovery needs it), nor the copy of a restore (§9.7) or of a write that recovery finishes.
+    Copies made while the setting was on stay.
+  - A write without its copy can't be restored, and the window says why.
+  - Every write still makes and verifies its copy before the replace (§9.4), so the peak-space
+    estimate below is unchanged. The Windows API backup keeps its own rules (§9.4).
+  - Reason: the copies take as much space as the photos written, and a user who doesn't want them
+    would otherwise remove each batch by hand. The safety of the write doesn't depend on keeping
+    them after the commit.
+  - Other retention policies are later work.
 - Before a batch, FastTagger shows a **conservative estimate of the peak space** (retained backups,
   prepared files in flight and a safety margin) beside the space available, and whether verified
   copy-on-write cloning is available. Backups are full copies unless the file system can clone
@@ -789,8 +803,8 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
   matching journal record; ambiguous evidence is kept and needs review,
 - reconcile interrupted transactions (also `COMMITTING` where the replace call never returned) by
   the table of §8.6,
-- never discard a version that can be uniquely identified, except through a terminal outcome or an
-  explicit cleanup by the user,
+- never discard a version that can be uniquely identified, except through a terminal outcome, an
+  explicit cleanup by the user, or the setting of §8.8 after a durable commit,
 - **never replay an uncertain commit automatically**,
 - show the Recovery view.
 
@@ -914,7 +928,8 @@ file-system metadata.
   metadata** against the preservation policy. These are two separate invariants. Attributes or NTFS
   streams that the platform merged are not unexplained differences. **A policy mismatch after the
   replace is `NEEDS_RECOVERY`, not success.**
-- **Never delete the retained original just because the replace call returned success.**
+- **Never delete the retained original just because the replace call returned success.** Only the
+  setting of §8.8 removes it, and only after the confirmation (§9.5) and a durable commit.
 
 ### 9.5 Confirm
 
@@ -1466,7 +1481,8 @@ binary, JSON output) and an **MCP server** over the same core functions.
 - An agent may stage, write what is pending (also what a person staged, as the Write button does),
   restore, and take the recovery decisions that the window offers. It may also change settings,
   import FPT settings and update the search index.
-- **Removing retained originals is refused to an agent.**
+- **Removing retained originals is refused to an agent.** So is turning off the setting of §8.8,
+  because each later write would then remove its copy.
 - Every rule of §1.5 holds: hard refusals stay refusals, and conflicts need a new plan.
 
 ---

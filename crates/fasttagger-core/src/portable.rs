@@ -66,6 +66,7 @@ pub fn text(fields: &[FieldDefinition], settings: &Settings, folder: &Path) -> R
     for (name, on) in [
         ("useAbbreviations", settings.use_abbreviations),
         ("useSuggestions", settings.use_suggestions),
+        ("keepOriginals", settings.keep_originals),
         ("chooser.parents", chooser.parents),
         ("chooser.categories", chooser.categories),
         ("chooser.synonyms", chooser.synonyms),
@@ -161,6 +162,7 @@ pub fn read(engine: &Engine, file: &Path) -> Result<(Vec<FieldDefinition>, Setti
     };
     flag("useAbbreviations", &mut settings.use_abbreviations);
     flag("useSuggestions", &mut settings.use_suggestions);
+    flag("keepOriginals", &mut settings.keep_originals);
     flag("chooser.parents", &mut settings.chooser.parents);
     flag("chooser.categories", &mut settings.chooser.categories);
     flag("chooser.synonyms", &mut settings.chooser.synonyms);
@@ -391,6 +393,7 @@ mod tests {
                 overlay: true,
                 ..SlideshowSettings::default()
             },
+            keep_originals: false,
         }
     }
 

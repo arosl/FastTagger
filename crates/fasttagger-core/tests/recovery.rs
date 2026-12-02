@@ -17,7 +17,7 @@ use common::{
 use fasttagger_core::commit::{
     self, Decision, FileOutcome, FolderCheck, Publishing, Resolution, Retained, RetainedCopy, Step,
 };
-use fasttagger_core::engine::{Fault, PHOTOS_IN_FLIGHT, RemovalReport, StageRequest};
+use fasttagger_core::engine::{Fault, PHOTOS_IN_FLIGHT, RemovalReport, Settings, StageRequest};
 use fasttagger_core::model::{ConflictCode, RefusalCode};
 use fasttagger_core::plan::PlanState;
 use fasttagger_core::store::TxState;
@@ -8089,6 +8089,225 @@ fn a_write_that_fails_at_verification_retains_no_copy_and_the_write_after_it_ret
     lab.engine.set_fault(None);
     assert_eq!(lab.engine.restore_last_write(&photo).unwrap().restored(), 1);
     assert_eq!(read(&photo), original);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The setting that keeps a copy of each original after a write (SPEC.md §8.8)
+
+/// Saves whether a write keeps its copy of the original, as the Settings page does.
+fn keep_originals(lab: &mut Lab, keep: bool) {
+    let fields = lab.engine.fields().to_vec();
+    let settings = Settings {
+        keep_originals: keep,
+        ..lab.engine.settings().clone()
+    };
+    lab.engine.save_configuration(fields, settings, "user").unwrap();
+}
+
+/// The folder of the retained originals of the photos of a lab.
+fn originals_of(lab: &Lab) -> PathBuf {
+    lab.photos().join(".fasttagger").join("originals")
+}
+
+/// The record of the copy that a committed write retained.
+fn backup_of_outcome(lab: &Lab, outcome: &FileOutcome) -> fasttagger_core::store::BackupRecord {
+    let FileOutcome::Committed { backup_id, .. } = outcome else {
+        unreachable!("not committed: {outcome:?}");
+    };
+    lab.engine
+        .store()
+        .backup(backup_id)
+        .unwrap()
+        .expect("the copy has its record")
+}
+
+/// A new installation keeps the copies. With the setting on, a committed write leaves one copy,
+/// which restores the photo; with it off, none, its record says that it is removed, and the
+/// restore is refused with the reason. A copy of a write before the setting was turned off stays,
+/// and is no restore of the latest write.
+#[test]
+fn a_committed_write_keeps_its_copy_of_the_original_only_where_the_setting_says_so() {
+    if !writes_here() {
+        return;
+    }
+    let Scene {
+        mut lab,
+        photo,
+        original,
+    } = scene();
+    assert!(lab.engine.settings().keep_originals, "on in a new installation");
+    let originals = originals_of(&lab);
+
+    // On: one copy, restorable.
+    lab.stage(&photo, "+++new");
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    let first = backup_of_outcome(&lab, &outcome);
+    assert_eq!(first.removed_ms, None);
+    assert_eq!(files_under(&originals).len(), 1);
+    assert_eq!(read(Path::new(&first.backup_path)), original);
+    assert_eq!(lab.engine.last_write(&photo).unwrap(), Some(first.clone()));
+    assert!(lab.engine.restorable_batch().unwrap().is_some());
+    let (_, written) = commit::read_photo(&photo).unwrap();
+
+    // Off: the next write commits and keeps no copy.
+    keep_originals(&mut lab, false);
+    lab.stage(&photo, "+++later");
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert_eq!(lab.keywords(&photo), "old; new; later;");
+    let second = backup_of_outcome(&lab, &outcome);
+    assert!(
+        second.removed_ms.is_some(),
+        "the record says that it is removed: {second:?}"
+    );
+    assert_eq!(second.sha256, written, "it was made and verified all the same");
+    assert!(!Path::new(&second.backup_path).exists());
+    assert!(
+        !Path::new(&second.backup_path).parent().unwrap().exists(),
+        "the batch's folder of copies is gone with its copy"
+    );
+    // The copy of the first write stays, and it is all that is retained.
+    assert_eq!(
+        files_under(&originals),
+        [(PathBuf::from(&first.backup_path), original.len() as u64)]
+    );
+    assert_eq!(every_copy(&lab), std::slice::from_ref(&first.id));
+    assert!(lab.engine.store().open_transactions().unwrap().is_empty());
+    assert!(lab.engine.recovery_items().unwrap().is_empty());
+    // The latest write cannot be restored, and an older copy is not what the photo was before it.
+    assert_eq!(lab.engine.last_write(&photo).unwrap(), None);
+    assert_eq!(lab.engine.restorable_batch().unwrap(), None);
+    let refused = lab.engine.restore_last_write(&photo).unwrap_err();
+    assert_eq!(refused.message, fasttagger_core::engine::NO_COPY_OF_LAST_WRITE);
+    assert!(
+        lab.engine.no_copy_of_last_write(&photo).unwrap(),
+        "the window says why there is no restore"
+    );
+    assert_eq!(lab.keywords(&photo), "old; new; later;");
+
+    // On again: the next write keeps its copy, which restores the photo as it was before it.
+    keep_originals(&mut lab, true);
+    let before = read(&photo);
+    lab.stage(&photo, "+++last");
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert_eq!(backup_of_outcome(&lab, &outcome).removed_ms, None);
+    assert_eq!(files_under(&originals).len(), 2);
+    assert!(!lab.engine.no_copy_of_last_write(&photo).unwrap());
+    // A restore keeps its copy of what it replaced, also with the setting off.
+    keep_originals(&mut lab, false);
+    let report = lab.engine.restore_last_write(&photo).unwrap();
+    assert_eq!(report.restored(), 1, "{:?}", report.files);
+    assert_eq!(read(&photo), before);
+    assert_eq!(files_under(&originals).len(), 3);
+    let restore = retained(&lab).batches.remove(0);
+    assert_eq!((restore.kind.as_str(), restore.copies.len()), ("restore", 1));
+}
+
+/// A write that fails after its copy was made keeps the copy, whatever the setting says: here the
+/// system refuses the replace. The next write, which commits, keeps none.
+#[test]
+fn a_write_that_fails_after_its_copy_keeps_the_copy_with_the_setting_off() {
+    if !writes_here() {
+        return;
+    }
+    let Scene {
+        mut lab,
+        photo,
+        original,
+    } = scene();
+    keep_originals(&mut lab, false);
+    let originals = originals_of(&lab);
+    lab.engine.set_fault(Some(Box::new(|at| {
+        if at == Step::ReplaceCall {
+            Err(Error::new(ErrorKind::Io, "the replace is refused by the test"))
+        } else {
+            Ok(())
+        }
+    })));
+    lab.stage(&photo, "+++new");
+    let outcome = write_one(&lab);
+    assert!(matches!(outcome, FileOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(read(&photo), original);
+    let kept = files_under(&originals);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(read(&kept[0].0), original);
+    let listed = copies(&lab);
+    assert!(
+        listed.len() == 1 && !listed[0].removal_interrupted,
+        "the copy has its record, which offers it: {listed:?}"
+    );
+
+    lab.engine.set_fault(None);
+    clear_moved_aside(&lab);
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert_eq!(lab.keywords(&photo), "old; new;");
+    assert_eq!(
+        files_under(&originals),
+        kept,
+        "only the copy of the failed write is there"
+    );
+    assert_eq!(copies(&lab), listed);
+}
+
+/// A write with the setting off that is interrupted between its replace and the removal of its
+/// copy: recovery decides as with the setting on, and nothing of the photo is lost. Until the commit
+/// is recorded the copy stays, as recovery finishes the write; after that, an interrupted removal
+/// leaves a copy that is offered for no restore, which the user can remove, or no copy.
+#[test]
+fn a_write_without_a_kept_copy_that_is_interrupted_after_its_replace_recovers_as_with_one() {
+    if !writes_here() {
+        return;
+    }
+    for step in [
+        Step::Replaced,
+        Step::PhotoFlushed,
+        Step::DestinationSynced,
+        Step::CommittedRecorded,
+        Step::RemovalRecorded,
+        Step::RetainedRemoved,
+    ] {
+        let Scene {
+            mut lab,
+            photo,
+            original,
+        } = scene();
+        keep_originals(&mut lab, false);
+        lab.engine.set_fault(Some(stop_at(step)));
+        lab.stage(&photo, "+++new");
+        let outcome = write_one(&lab);
+        lab.engine.set_fault(None);
+        let copied = files_under(&originals_of(&lab));
+        if Step::ALL.contains(&step) {
+            check_recovered_write(&lab, &photo, &original, step);
+            assert_eq!(copied.len(), 1, "{step:?}: the copy stays");
+            continue;
+        }
+        // The commit was recorded: the write is done.
+        assert!(is_committed(&outcome), "{step:?}: {outcome:?}");
+        assert_eq!(lab.keywords(&photo), "old; new;", "{step:?}");
+        assert!(lab.engine.recover().unwrap().is_empty(), "{step:?}");
+        assert!(lab.engine.recovery_items().unwrap().is_empty(), "{step:?}");
+        assert_eq!(lab.engine.last_write(&photo).unwrap(), None, "{step:?}");
+        assert!(lab.engine.no_copy_of_last_write(&photo).unwrap(), "{step:?}");
+        let listed = copies(&lab);
+        if step == Step::RemovalRecorded {
+            assert_eq!(copied.len(), 1, "{step:?}");
+            assert_eq!(read(&copied[0].0), original, "{step:?}");
+            assert!(
+                listed.len() == 1 && listed[0].removal_interrupted,
+                "{step:?}: {listed:?}"
+            );
+            let report = remove(&lab, &[listed[0].backup_id.clone()]);
+            assert_eq!((report.removed, report.kept.len()), (1, 0), "{step:?}: {report:?}");
+        } else {
+            assert!(copied.is_empty(), "{step:?}: {copied:?}");
+        }
+        assert!(files_under(&originals_of(&lab)).is_empty(), "{step:?}");
+        assert!(copies(&lab).is_empty(), "{step:?}");
+    }
 }
 
 /// The path of a named stream of a file (Windows).

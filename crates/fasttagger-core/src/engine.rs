@@ -167,6 +167,11 @@ pub struct Settings {
     /// Slideshow").
     #[serde(default)]
     pub slideshow: SlideshowSettings,
+    /// A write keeps its copy of each original that it replaced (SPEC.md §8.8). Off: the copy of a
+    /// committed write is removed once the new photo is on the disk. Every write makes and verifies
+    /// its copy all the same.
+    #[serde(default = "yes")]
+    pub keep_originals: bool,
 }
 
 /// Where the caption of a slide is.
@@ -242,9 +247,15 @@ impl Default for Settings {
             chooser: keywords::Options::default(),
             repositories: Vec::new(),
             slideshow: SlideshowSettings::default(),
+            keep_originals: true,
         }
     }
 }
+
+/// Why the latest write of a photo cannot be restored when its copy of the original is gone
+/// ([`Engine::no_copy_of_last_write`]).
+pub const NO_COPY_OF_LAST_WRITE: &str =
+    "No copy of this photo as it was before its last write is kept, so that write cannot be restored.";
 
 /// The setting that names the file of the MultiTagger's lists.
 const MULTI_LISTS: &str = "multitagger_lists";
@@ -2444,6 +2455,21 @@ impl Engine {
         // Photos may have been written by now: a store that fails here loses none of what is said of
         // them (SPEC.md §8.1 "Storage errors are shown").
         report.unrecorded = self.store.finish_batch(&batch_id, &summary).err();
+        // Where no copy is kept after a write, the batch's folder of copies goes when it is empty:
+        // its copies were removed one by one as their writes were committed.
+        if !self.settings.keep_originals {
+            let mut folders: Vec<&Path> = report
+                .files
+                .iter()
+                .filter(|(_, outcome)| matches!(outcome, FileOutcome::Committed { .. }))
+                .filter_map(|(path, _)| Path::new(path).parent())
+                .collect();
+            folders.sort();
+            folders.dedup();
+            for folder in folders {
+                commit::remove_batch_folder(folder, &batch_id);
+            }
+        }
         Ok(report)
     }
 
@@ -2456,6 +2482,7 @@ impl Engine {
             lock_dir: &lock_dir,
             folders: &self.folders,
             preparing: &self.preparing,
+            keep_originals: self.settings.keep_originals,
             fault: fault.map(|f| f as &(dyn Fn(Step) -> Result<()> + Sync)),
         };
         work(&ctx)
@@ -2719,9 +2746,25 @@ impl Engine {
         }
     }
 
+    /// The latest write of this photo that is still in effect has no copy of its original any
+    /// more: the settings kept none after the write (SPEC.md §8.8), or the user had it removed. It
+    /// cannot be restored, and the window says why.
+    pub fn no_copy_of_last_write(&self, photo: &Path) -> Result<bool> {
+        match photo.to_str() {
+            Some(path) => Ok(self
+                .store
+                .latest_write_backup(path)?
+                .is_some_and(|backup| backup.removed_ms.is_some())),
+            None => Ok(false),
+        }
+    }
+
     /// Restore last write: puts back the retained original of this photo's latest write.
     pub fn restore_last_write(&self, photo: &Path) -> Result<RestoreReport> {
         let Some(original) = self.last_write(photo)? else {
+            if self.no_copy_of_last_write(photo)? {
+                return Err(Error::invalid(NO_COPY_OF_LAST_WRITE));
+            }
             return Err(Error::invalid(
                 "FastTagger has no retained original of a write of this photo that is still in effect",
             ));

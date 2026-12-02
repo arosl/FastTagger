@@ -237,9 +237,13 @@ different. The main reasons are these:
 - **No `_original` file** is left next to the photo. FastTagger keeps the original of each write in
   `.fasttagger/originals` in the folder of the photo. The page **Retained Originals** shows what is
   kept, by folder and batch. It removes originals when you tell it to, after a question.
-  FastTagger never removes an original by itself. An original stays while a write or a restore of
-  its photo is not complete. When you remove the originals of the last write, you cannot restore
-  that write.
+  An original stays while a write or a restore of its photo is not complete. When you remove the
+  originals of the last write, you cannot restore that write.
+- **The setting "Keep a copy of each original after a write"** (Settings, tab Writing) is on in a
+  new installation. When it is off, each write makes and checks its copy of the original as before.
+  When the photo is written and on the disk, the write removes that copy. A write that is not
+  complete keeps its copy. A restore keeps its copy too. Copies that are kept stay. The menu then
+  shows **Restore last write (no copy kept)** for the photo. An agent cannot turn the setting off.
 - **No other program writes or reads the photo.** FastTagger does all the work itself.
 
 ## Data after the end of the image

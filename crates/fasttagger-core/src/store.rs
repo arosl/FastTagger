@@ -968,16 +968,28 @@ impl Store {
             .map_err(|e| Error::store("updating a retained original", &e))
     }
 
-    /// Records that the user asked to remove a retained original (`Some`: when), or that its
-    /// removal did not happen (`None`).
+    /// Records that a retained original is removed next (`Some`: when), or that its removal did
+    /// not happen (`None`).
+    ///
+    /// The record of a removal is forced to the disk, and with it everything recorded before it
+    /// (`synchronous=FULL` for this one commit: the log is written in order). Its file goes right
+    /// after it, and a power cut must not then leave the records of before: a journal that a
+    /// write's copy was for, or a record that offers the copy for a restore (SPEC.md §8.2).
     pub fn set_backup_removed(&self, id: &str, removed_ms: Option<i64>) -> Result<()> {
-        self.conn()
-            .execute(
-                "UPDATE backups SET removed_ms = ?2 WHERE id = ?1",
-                params![id, removed_ms],
-            )
-            .map(|_| ())
-            .map_err(|e| Error::store("recording the removal of a retained original", &e))
+        let failed = |e: rusqlite::Error| Error::store("recording the removal of a retained original", &e);
+        let conn = self.conn();
+        let durable = removed_ms.is_some();
+        if durable {
+            conn.pragma_update(None, "synchronous", "FULL").map_err(failed)?;
+        }
+        let recorded = conn.execute(
+            "UPDATE backups SET removed_ms = ?2 WHERE id = ?1",
+            params![id, removed_ms],
+        );
+        if durable {
+            conn.pragma_update(None, "synchronous", "NORMAL").map_err(failed)?;
+        }
+        recorded.map(|_| ()).map_err(failed)
     }
 
     /// The path of every retained copy that has a record.
@@ -1035,9 +1047,17 @@ impl Store {
     }
 
     /// The retained original of the latest write of a photo that is still in effect (not
-    /// restored), for "Restore last write". `None` when the user had that original removed: an
-    /// older one is not what the photo was before its latest write.
+    /// restored), for "Restore last write". `None` when that original was removed (the user asked,
+    /// or the settings kept no copy): an older one is not what the photo was before its latest write.
     pub fn last_write_backup(&self, path: &str) -> Result<Option<BackupRecord>> {
+        Ok(self
+            .latest_write_backup(path)?
+            .filter(|backup| backup.removed_ms.is_none()))
+    }
+
+    /// The record of the copy that the latest write of a photo that is still in effect retained,
+    /// also when the copy was removed since: when the settings keep no copy, or the user asked.
+    pub fn latest_write_backup(&self, path: &str) -> Result<Option<BackupRecord>> {
         let id: Option<String> = self
             .conn()
             .query_row(
@@ -1050,7 +1070,7 @@ impl Store {
             .optional()
             .map_err(|e| Error::store("reading the retained originals", &e))?;
         match id {
-            Some(id) => Ok(self.backup(&id)?.filter(|backup| backup.removed_ms.is_none())),
+            Some(id) => self.backup(&id),
             None => Ok(None),
         }
     }
@@ -1618,6 +1638,13 @@ mod tests {
         assert_eq!(store.last_write_backup("/photos/a.jpg").unwrap(), None);
         assert!(store.backup_sizes().unwrap().is_empty());
         assert_eq!(store.backups_of_ids(&["one".into(), "two".into()]).unwrap().len(), 1);
+        // The record of the removal alone was forced to the disk: the store works as before (1 is
+        // NORMAL).
+        let synchronous: i64 = store
+            .conn()
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1);
         store.set_backup_removed("one", None).unwrap();
         assert!(store.last_write_backup("/photos/a.jpg").unwrap().is_some());
     }

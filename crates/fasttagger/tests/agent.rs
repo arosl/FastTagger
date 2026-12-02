@@ -1243,6 +1243,12 @@ fn an_agent_saves_settings_and_the_window_and_a_new_start_read_them() {
     );
     let private = json!([place.private()]);
     assert_eq!(agent.refused("settings_save", with("repositories", private)), outside);
+    // Without the copies of the originals, each later write removes one: a person turns that off.
+    assert_eq!(read["settings"]["keep_originals"], json!(true));
+    assert_eq!(
+        agent.refused("settings_save", with("keep_originals", json!(false))),
+        refusal("not_for_agents")
+    );
     assert_eq!(agent.call("settings_read", json!({})), read, "nothing was saved");
 
     // Saved, and in use at once: the agent's lists have the list's keywords.

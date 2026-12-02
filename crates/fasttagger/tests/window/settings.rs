@@ -533,3 +533,55 @@ fn settings_that_cannot_be_read_or_saved_now_say_why_and_can_be_tried_again() {
         assert_eq!(window.app().page(), Page::Browse);
     });
 }
+
+/// "Keep a copy of each original after a write" (SPEC.md §8.8): ticked in a new installation, on a tab of
+/// its own, saved, and read back after a restart. Without it a write keeps no copy of the photo that it
+/// replaced, and "Restore last write" says so.
+#[test]
+fn keeping_a_copy_of_each_original_is_shown_saved_and_read_back() {
+    let keep = fasttagger::settings_page::KEEP_ORIGINALS;
+    let data = tempfile::tempdir().unwrap();
+    let (photos, photo) = tagged_folder();
+    let mut window = start(data.path());
+    window.open(photos.path());
+    window.open_settings();
+    window.click("Writing");
+    assert!(window.ticked(keep), "on in a new installation");
+    assert!(window.draft().keep_originals);
+    assert!(!window.enabled("Save"));
+    window.tick(keep);
+    assert!(!window.ticked(keep));
+    assert!(window.enabled("Save"));
+    window.all_are_named("the writing settings");
+    assert!(
+        Engine::open(data.path()).unwrap().settings().keep_originals,
+        "nothing is saved yet"
+    );
+    window.click("Save");
+    window.until_saved();
+    assert!(!Engine::open(data.path()).unwrap().settings().keep_originals);
+    window.click("Back to the photos");
+
+    // A write keeps no copy, and the menu says why there is nothing to restore.
+    stage_elsewhere(&Engine::open(data.path()).unwrap(), &photo, "+++glacier");
+    window.until("it is pending", |app| app.pending_count() == 1);
+    assert_eq!(window.write(), "1 photo written.");
+    let originals = photos.path().join(".fasttagger").join("originals");
+    let copies = std::fs::read_dir(&originals).map_or(0, Iterator::count);
+    assert_eq!(copies, 0, "{}", originals.display());
+    window.select("IMG_00001.jpg");
+    window.until("the panel is read", App::no_copy_kept);
+    assert!(!window.app().can_restore_last());
+    window.click("Menu");
+    assert!(!window.enabled("Restore last write (no copy kept)"));
+    window.key(Key::Escape);
+    drop(window);
+
+    // The same after a restart.
+    let mut window = start(data.path());
+    window.open(photos.path());
+    window.open_settings();
+    window.click("Writing");
+    assert!(!window.ticked(keep));
+    assert!(!window.draft().keep_originals);
+}

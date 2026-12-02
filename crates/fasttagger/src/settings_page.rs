@@ -30,14 +30,16 @@ pub enum Tab {
     Folders,
     Abbreviations,
     Slideshow,
+    Writing,
 }
 
-const TABS: [(Tab, &str); 5] = [
+const TABS: [(Tab, &str); 6] = [
     (Tab::Fields, "Fields"),
     (Tab::Lists, "Keyword lists"),
     (Tab::Folders, "Search folders"),
     (Tab::Abbreviations, "Abbreviations"),
     (Tab::Slideshow, "Slideshow"),
+    (Tab::Writing, "Writing"),
 ];
 
 /// Who waits for the answer to [`Cmd::SaveConfiguration`].
@@ -523,6 +525,7 @@ impl SettingsPage {
                     Tab::Folders => self.folders(ui, acts),
                     Tab::Abbreviations => self.abbreviations(ui),
                     Tab::Slideshow => self.slideshow(ui),
+                    Tab::Writing => self.writing(ui),
                 }
             });
     }
@@ -869,7 +872,25 @@ impl SettingsPage {
             self.say("", false);
         }
     }
+
+    /// What a write keeps of the photos that it replaces (SPEC.md §8.8).
+    fn writing(&mut self, ui: &mut Ui) {
+        about(
+            ui,
+            "Before a write replaces a photo, FastTagger makes a copy of the photo and checks it. When the box is \
+             ticked, the copy is kept under Retained Originals, and \"Restore last write\" and \"Restore batch\" use \
+             it. When the box is not ticked, the copy is removed after the write is complete. A write that is not \
+             complete always keeps its copy. Copies that are kept stay until you remove them in Retained Originals.",
+        );
+        let Some(draft) = &mut self.draft else { return };
+        if ui.checkbox(&mut draft.keep_originals, KEEP_ORIGINALS).changed() {
+            self.say("", false);
+        }
+    }
 }
+
+/// The box of the setting that keeps the copies of the originals.
+pub const KEEP_ORIGINALS: &str = "Keep a copy of each original after a write";
 
 /// A number with its label, from `range`.
 fn number_row<T: egui::emath::Numeric>(

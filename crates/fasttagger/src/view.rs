@@ -657,8 +657,19 @@ impl App {
                 asks.push(Ask::Page(Page::Metadata));
             }
             let free = !self.writing;
-            if theme::button(ui, "Restore last write", self.can_restore && free)
+            // Where the last write kept no copy of the original, the button says so.
+            let restore_last = if self.no_copy_kept {
+                "Restore last write (no copy kept)"
+            } else {
+                "Restore last write"
+            };
+            if theme::button(ui, restore_last, self.can_restore && free)
                 .on_hover_text("Restores the selected photo as it was before its last write.")
+                .on_disabled_hover_text(if self.no_copy_kept {
+                    fasttagger_core::engine::NO_COPY_OF_LAST_WRITE
+                } else {
+                    "Restores the selected photo as it was before its last write."
+                })
                 .clicked()
             {
                 asks.push(Ask::RestoreLast);

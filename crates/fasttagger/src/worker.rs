@@ -325,6 +325,9 @@ pub enum Evt {
         result: Result<SelectionView>,
         /// One photo is selected and a retained original of a write of it is there to restore.
         can_restore: bool,
+        /// One photo is selected, and no copy of its original is kept of its latest write
+        /// ([`Engine::no_copy_of_last_write`]).
+        no_copy_kept: bool,
     },
     /// The answer to [`Cmd::Facts`].
     Facts {
@@ -1522,12 +1525,19 @@ fn run(
                     [photo] => ready(&engine, "").is_ok_and(|e| e.last_write(photo).ok().flatten().is_some()),
                     _ => false,
                 };
+                let no_copy_kept = match photos.as_slice() {
+                    [photo] if !can_restore => {
+                        ready(&engine, "").is_ok_and(|e| e.no_copy_of_last_write(photo).unwrap_or(false))
+                    }
+                    _ => false,
+                };
                 // `None` means that a newer selection took over: nothing is reported for this one.
                 if let Some(result) = result.transpose() {
                     notify(Evt::View {
                         generation,
                         result,
                         can_restore,
+                        no_copy_kept,
                     });
                 }
                 // A view changes none of the indicators.

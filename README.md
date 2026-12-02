@@ -105,7 +105,8 @@ The menu has two commands that restore originals:
 
 FastTagger keeps the original of each photo that it writes in the folder `.fasttagger/originals`,
 next to the photo. **Retained Originals** in the menu shows these originals. You can remove them
-there.
+there. To keep no original after a write, remove the tick from **Keep a copy of each original after
+a write** in **Settings**, on the tab **Writing**. Then you cannot restore these writes.
 
 ### More
 

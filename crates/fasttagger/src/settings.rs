@@ -32,6 +32,8 @@ pub struct Draft {
     /// The folders that the search index holds.
     pub repositories: Vec<String>,
     pub slideshow: SlideshowSettings,
+    /// A write keeps its copy of each original.
+    pub keep_originals: bool,
     /// What is saved: `changed` compares with it, and a row that was not edited keeps its origin.
     saved_fields: Vec<FieldDefinition>,
     saved: Settings,
@@ -63,6 +65,7 @@ impl Draft {
             chooser: settings.chooser,
             repositories: settings.repositories.clone(),
             slideshow: settings.slideshow.clone(),
+            keep_originals: settings.keep_originals,
             saved_fields: fields.to_vec(),
             saved: settings.clone(),
         }
@@ -143,6 +146,7 @@ impl Draft {
             chooser: self.chooser,
             repositories: self.repositories.clone(),
             slideshow: self.slideshow.clone(),
+            keep_originals: self.keep_originals,
         };
         (fields, settings)
     }
@@ -200,6 +204,7 @@ mod tests {
                 seconds: 7,
                 ..SlideshowSettings::default()
             },
+            keep_originals: false,
         };
         let draft = Draft::new(&fields, &settings);
         assert!(!draft.changed());

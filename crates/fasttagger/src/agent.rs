@@ -157,6 +157,12 @@ const CHOICE: Argument = Argument::new(
 const REMOVING: &str = "Refused to agents: retained originals are removed by a person, in the window's Retained \
                         Originals. A removal cannot be undone, so an agent may not make one.";
 
+/// Why a save of settings by an agent that turns off the copies of the originals is refused (SPEC.md
+/// §16).
+const NOT_KEEPING: &str = "Refused to agents: a person turns off \"Keep a copy of each original after a write\", in \
+                           the window's Settings. Without it, each write removes its copy of the original, and an \
+                           agent may not remove one.";
+
 fn withheld(why: &str) -> Result<Value> {
     Err(Error::from(Refusal::new(RefusalCode::NotForAgents, why)))
 }
@@ -463,7 +469,8 @@ pub const OPERATIONS: &[Operation] = &[
                 Give what settings_read answered, with your changes. FastTagger makes the checks of the window's \
                 Settings. When another FastTagger saved since settings_read, nothing is saved (`conflict`). Then read \
                 them again. What is staged stays as it was. Through the server, a keyword list file or a search \
-                folder that is not in the settings yet must be in its folders. The answer is what is in use now.",
+                folder that is not in the settings yet must be in its folders. To turn off `keep_originals` is \
+                refused (`not_for_agents`). The answer is what is in use now.",
         takes: &[Argument::new(
             "configured",
             Kind::Object(r#"{"type":"object","required":["fields","settings","revision"]}"#),
@@ -1160,6 +1167,11 @@ fn settings_save(agent: &mut Agent, given: &Arguments, _: &Watch) -> Result<Valu
         .clone()
         .ok_or_else(|| Error::invalid("the fields and settings are missing"))?;
     agent.may_use(&edited.settings)?;
+    // With the setting off, every later write removes its copy of the original: a removal that an
+    // agent may not make (SPEC.md §16). A person turns it off; an agent may turn it on.
+    if agent.engine.settings().keep_originals && !edited.settings.keep_originals {
+        return withheld(NOT_KEEPING);
+    }
     let provenance = agent.provenance();
     agent.engine.save_configured(edited, &provenance)?;
     json(&agent.engine.configured())

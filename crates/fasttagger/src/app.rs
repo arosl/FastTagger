@@ -542,6 +542,9 @@ pub struct App {
     pub(crate) results_of: &'static str,
     /// The selected photo has a retained original of a write that is still in effect.
     pub(crate) can_restore: bool,
+    /// The latest write of the selected photo kept no copy of its original: "Restore last write"
+    /// says so.
+    pub(crate) no_copy_kept: bool,
     /// The last write batch that still has originals to restore.
     pub(crate) restorable: Option<RestorableBatch>,
     /// The question before that batch is restored is being asked.
@@ -729,6 +732,7 @@ impl App {
             results: Vec::new(),
             results_of: "write",
             can_restore: false,
+            no_copy_kept: false,
             restorable: None,
             confirm_restore: false,
             review: Review::default(),
@@ -929,6 +933,12 @@ impl App {
         self.can_restore && !self.writing
     }
 
+    /// The latest write of the selected photo kept no copy of its original, and "Restore last write"
+    /// says so.
+    pub fn no_copy_kept(&self) -> bool {
+        self.no_copy_kept
+    }
+
     /// How many photos "Restore batch" would restore.
     pub fn restorable_photos(&self) -> usize {
         self.restorable.as_ref().map_or(0, |batch| batch.files)
@@ -1064,9 +1074,11 @@ impl App {
                 generation,
                 result,
                 can_restore,
+                no_copy_kept,
             } => {
                 if generation == self.view_generation {
                     self.can_restore = can_restore;
+                    self.no_copy_kept = no_copy_kept;
                     self.show_view(result);
                 }
             }
@@ -1846,6 +1858,7 @@ impl App {
         self.view = None;
         self.boxes.read_again();
         self.can_restore = false;
+        self.no_copy_kept = false;
         self.panel.choice = None;
         // What was typed for other photos was staged before, or could not be.
         self.fields.shows(&photos);

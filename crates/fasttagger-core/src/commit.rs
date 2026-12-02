@@ -508,6 +508,9 @@ pub struct CommitContext<'a> {
     /// Held through the backend's preparation of a file, which is serial per process (SPEC.md §10.2):
     /// the photos that a write has in flight prepare one at a time.
     pub preparing: &'a Mutex<()>,
+    /// A write keeps its copy of the original after the commit (the settings, SPEC.md §8.8). Off:
+    /// the copy goes once the commit is on the disk ([`not_kept`]).
+    pub keep_originals: bool,
     /// Failure injection for the tests: called at every [`Step`]. An error stops the
     /// transaction right there, as a crash would, without any tidying up. (At a step of the
     /// folder check, which comes before the transaction, it makes that check fail.)
@@ -1922,6 +1925,13 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     // removed here stays where it is, for the user's own clean-up.
     let flushed = destination_synced && folder_synced && retained_synced;
     let _ = remove_moved_aside(ctx, &mut tx.record, flushed);
+    // Where the settings keep no copy after a write, the copy of this one goes now that the new
+    // photo is on the disk, in its folder (SPEC.md §8.8). A restore keeps its copy (§9.7), and so
+    // does a write whose folder could not be forced to the disk. What is not removed stays, as
+    // every retained original does.
+    if !ctx.keep_originals && restored.is_none() && destination_synced && folder_synced {
+        let _ = not_kept(ctx, &backup, &retained_as);
+    }
     FileOutcome::Committed {
         transaction_id: tx.record.id.clone(),
         backup_id: backup.id,
@@ -3916,17 +3926,15 @@ fn removal_writer_active() -> Removal {
     }
 }
 
-/// Removes one retained original. Only ever called because the user asked for it: nothing in
-/// FastTagger removes a retained original by itself (SPEC.md §8.8).
+/// Removes one retained original because the user asked for it (SPEC.md §8.8 "Cleanup is
+/// explicit"). Besides this, only a committed write whose settings keep no copy removes its own
+/// ([`not_kept`]).
 ///
 /// It is done under the photo's writer lock, so that no transaction of the photo is under way,
 /// and only when no transaction of the photo is open or waits for a review, and only when the
 /// file is the recorded one by its content. What cannot be established keeps the copy.
 ///
-/// The record says that the removal was asked for before the file goes. An interruption can thus
-/// leave a copy that is not offered for a restore any more, which the next request removes, and
-/// never a record that offers a copy which is gone. Like every record, this one can be lost in a
-/// power cut; the restore then finds the copy missing and refuses (SPEC.md §4.1, §8.6).
+/// The record says that the removal was asked for before the file goes ([`remove_recorded`]).
 pub fn remove_retained(ctx: &CommitContext<'_>, backup_id: &str) -> Result<Removal> {
     let recorded = || ctx.store.backup(backup_id);
     let Some(backup) = recorded()? else {
@@ -3950,28 +3958,77 @@ pub fn remove_retained(ctx: &CommitContext<'_>, backup_id: &str) -> Result<Remov
             "an interrupted write or restore of this photo needs it; decide in the Recovery view first",
         );
     }
-    let copy = PathBuf::from(&backup.backup_path);
     let (batch_dir, before) = match retained_copy(&backup)? {
         Ok(found) => found,
         Err(why) => return refuse_removal(RefusalCode::NotTheRecordedFile, why),
     };
+    remove_recorded(ctx, &backup, &batch_dir, before.size)
+}
 
+/// Removes the retained copy of a committed write where the settings keep no copy after a write
+/// (SPEC.md §8.8). The transaction calls it after its commit is recorded and the new photo is
+/// forced to the disk with its folder: the photo is then had without the copy, whatever happens
+/// next, and recovery needs none. The caller holds the photo's writer lock.
+///
+/// The copy goes only when nothing of the photo is open or waits for a review, and only when it
+/// is still the file that the transaction retained (`retained`: its identity as the transaction
+/// left it and its confirmation found it). What cannot be established keeps the copy, as every
+/// retained original is kept. A write that recovery finishes keeps its copy too.
+fn not_kept(ctx: &CommitContext<'_>, backup: &BackupRecord, retained: &FileIdentity) -> Result<Removal> {
+    if Unsettled::load(ctx.store, None)?.needs(backup) {
+        return refuse_removal(
+            RefusalCode::NeededForRecovery,
+            "an interrupted write or restore of this photo needs it",
+        );
+    }
+    let Some(batch_dir) = retained_in(backup) else {
+        return refuse_removal(
+            RefusalCode::NotTheRecordedFile,
+            "the record does not name a place where FastTagger keeps originals",
+        );
+    };
+    if fsops::identity(Path::new(&backup.backup_path))?.as_ref() != Some(retained) {
+        return refuse_removal(
+            RefusalCode::NotTheRecordedFile,
+            "the file in its place is not the copy that was retained; it is left alone",
+        );
+    }
+    remove_recorded(ctx, backup, batch_dir, retained.size)
+}
+
+/// Removes a retained copy of `bytes` in `batch_dir` that is known to be the recorded one.
+///
+/// The record says so before the file goes, and that record is forced to the disk
+/// ([`Store::set_backup_removed`]). An interruption can thus leave a copy that is not offered for a
+/// restore any more, which a request in Retained Originals removes, and never a record that
+/// offers a copy which is gone. A power cut can still lose this record where the disk does not
+/// keep what it was told to keep; the restore then finds the copy missing and refuses (SPEC.md
+/// §4.1, §8.6).
+fn remove_recorded(ctx: &CommitContext<'_>, backup: &BackupRecord, batch_dir: &Path, bytes: u64) -> Result<Removal> {
+    let copy = Path::new(&backup.backup_path);
     ctx.store.set_backup_removed(&backup.id, Some(now_ms()))?;
     ctx.at(Step::RemovalRecorded)?;
     // Its AppleDouble companion goes with it.
-    if let Err(e) = fsops::remove_own_file(&copy) {
+    if let Err(e) = fsops::remove_own_file(copy) {
         // It is still there, so it is retained as before.
         ctx.store.set_backup_removed(&backup.id, backup.removed_ms)?;
         return removal_failed(format!("it could not be removed: {e}"));
     }
     ctx.at(Step::RetainedRemoved)?;
-    fsops::sync_dir(&batch_dir);
+    fsops::sync_dir(batch_dir);
     // The batch's own folder goes with its last copy: only an empty folder can be removed like
-    // this. While a batch still runs, it may be about to put a copy there.
+    // this. While a batch still runs, it may be about to put a copy there ([`remove_batch_folder`]
+    // at its end).
     if ctx.store.batch(&backup.batch_id)?.is_some_and(|batch| batch.finished) {
-        let _ = fsops::remove_own_dir(&batch_dir);
+        let _ = fsops::remove_own_dir(batch_dir);
     }
-    Ok(Removal::Removed { bytes: before.size })
+    Ok(Removal::Removed { bytes })
+}
+
+/// Removes the folder of a batch's retained originals next to the photos of `folder` where the
+/// batch has ended and nothing is in it: after a write whose settings keep no copy. Best effort.
+pub(crate) fn remove_batch_folder(folder: &Path, batch_id: &str) {
+    let _ = fsops::remove_own_dir(&originals_in(folder).join(batch_id));
 }
 
 /// The retained copy of a record, as it is on disk: its folder and its identity, when what is in
@@ -4128,6 +4185,7 @@ mod tests {
                 lock_dir: data.path(),
                 folders: &folders,
                 preparing: &Mutex::new(()),
+                keep_originals: true,
                 fault: None,
             };
             assert_eq!(admit(&ctx, dir.path(), &photo).unwrap(), without);
