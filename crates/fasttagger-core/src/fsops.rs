@@ -1874,11 +1874,32 @@ fn xattr_bytes(
     Ok(buffer)
 }
 
-/// The names in a list of extended attributes, as the system gives it.
+/// Extended attributes that the system sets itself and that no program can set or remove. They are
+/// not preservable (SPEC.md §4.4), so FastTagger neither carries them over nor compares them. macOS
+/// 15 and later gives each file that a process makes the `com.apple.provenance` of that process: a
+/// prepared file gets FastTagger's, whatever the original has, and a removal of it reports success
+/// and leaves it.
+#[cfg(target_os = "macos")]
+const SYSTEM_MANAGED: &[&str] = &["com.apple.provenance"];
+#[cfg(all(unix, not(target_os = "macos")))]
+const SYSTEM_MANAGED: &[&str] = &[];
+
+/// The names in a list of extended attributes, as the system gives it, without those that the
+/// system manages ([`SYSTEM_MANAGED`]). Every listing of a file's attributes comes through here, for
+/// the copy and for the comparison alike.
 #[cfg(unix)]
 fn xattr_names(listed: &[u8]) -> Vec<String> {
+    names_without(listed, SYSTEM_MANAGED)
+}
+
+/// The names in a list of extended attributes, without those in `left_out`.
+#[cfg(unix)]
+fn names_without(listed: &[u8], left_out: &[&str]) -> Vec<String> {
     let names = listed.split(|b| *b == 0).filter(|n| !n.is_empty());
-    names.map(|n| String::from_utf8_lossy(n).into_owned()).collect()
+    names
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .filter(|n| !left_out.contains(&n.as_str()))
+        .collect()
 }
 
 #[cfg(unix)]
@@ -4121,6 +4142,40 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(std::fs::metadata(&b).unwrap().modified().unwrap(), old);
+    }
+
+    /// Of a file's extended attributes, only those that the system manages are left out: on macOS
+    /// exactly `com.apple.provenance`, elsewhere none. The quarantine flag and the others stay.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_extended_attributes_that_the_system_manages_are_left_out() {
+        let listed = b"com.apple.quarantine\0com.apple.provenance\0user.fasttagger.test\0\0com.apple.lastuseddate#PS\0";
+        let all = [
+            "com.apple.quarantine",
+            "com.apple.provenance",
+            "user.fasttagger.test",
+            "com.apple.lastuseddate#PS",
+        ];
+        assert_eq!(names_without(listed, &[]), all);
+        assert_eq!(
+            names_without(listed, &["com.apple.provenance"]),
+            [all[0], all[2], all[3]]
+        );
+        // Only the whole name is left out.
+        assert_eq!(
+            names_without(
+                b"com.apple.provenance.copy\0com.apple.provenanc\0",
+                &["com.apple.provenance"]
+            ),
+            ["com.apple.provenance.copy", "com.apple.provenanc"]
+        );
+        let here: &[&str] = if cfg!(target_os = "macos") {
+            &["com.apple.provenance"]
+        } else {
+            &[]
+        };
+        assert_eq!(SYSTEM_MANAGED, here);
+        assert_eq!(xattr_names(listed), names_without(listed, here));
     }
 
     /// The attributes read through a handle are those of the file that it has open, as those read by
