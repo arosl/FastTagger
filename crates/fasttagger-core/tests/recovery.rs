@@ -7925,6 +7925,76 @@ fn a_write_made_anew_retains_its_first_copy_again_only_while_that_is_what_a_new_
     }
 }
 
+/// SPEC.md §8.8 "Retained originals", §9.3 "Verify", §9.4 "Commit": the original is retained in the
+/// commit, after the verification. A write that fails at its verification therefore retains no
+/// copy, however often it fails, and leaves no staging folder; the write that then succeeds retains
+/// one copy, which has its record and gives the photo back as it was. The prepared file gets
+/// another modification time after it is recorded `PREPARED`: the verification then finds that its
+/// attributes are not the photo's, as it does for an extended attribute that the system gives
+/// every new file of a process and that the photo does not have (macOS's provenance).
+#[test]
+fn a_write_that_fails_at_verification_retains_no_copy_and_the_write_after_it_retains_one() {
+    if !writes_here() {
+        return;
+    }
+    let Scene {
+        mut lab,
+        photo,
+        original,
+    } = scene();
+    let folder = lab.photos();
+    let (staging, originals) = (
+        folder.join(".fasttagger").join("staging"),
+        folder.join(".fasttagger").join("originals"),
+    );
+    const FAILURES: usize = 2;
+    let changed = Arc::new(AtomicUsize::new(0));
+    let (count, at_staging) = (changed.clone(), staging.clone());
+    lab.engine.set_fault(Some(Box::new(move |at| {
+        if at == Step::PreparedRecorded && count.load(Ordering::SeqCst) < FAILURES {
+            let prepared = files_under(&at_staging);
+            assert_eq!(prepared.len(), 1, "{prepared:?}");
+            set_modified(&prepared[0].0, long_ago());
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    })));
+    lab.stage(&photo, "+++new");
+    for failure in 1..=FAILURES {
+        let outcome = write_one(&lab);
+        assert_eq!(
+            refusal_code(&outcome),
+            Some(RefusalCode::VerificationFailed),
+            "{failure}: {outcome:?}"
+        );
+        assert_eq!(changed.load(Ordering::SeqCst), failure);
+        assert_eq!(read(&photo), original, "{failure}");
+        assert!(!originals.exists(), "{failure}: {:?}", files_under(&originals));
+        assert!(staging_folders(&folder).is_empty(), "{failure}");
+        assert!(
+            copies(&lab).is_empty() && retained(&lab).unrecorded.is_empty(),
+            "{failure}"
+        );
+        assert!(lab.engine.store().backup_paths().unwrap().is_empty(), "{failure}");
+        assert!(lab.engine.store().open_transactions().unwrap().is_empty(), "{failure}");
+        assert_eq!(lab.engine.pending().unwrap().len(), 1, "{failure}: the edit stays");
+    }
+
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert_eq!(changed.load(Ordering::SeqCst), FAILURES);
+    assert_eq!(lab.keywords(&photo), "old; new;");
+    let found = retained(&lab);
+    assert_eq!(copies_of(&found).len(), 1, "{found:?}");
+    assert!(found.unrecorded.is_empty(), "{found:?}");
+    assert_eq!(files_under(&originals).len(), 1);
+    assert_eq!(lab.engine.store().backup_paths().unwrap().len(), 1);
+    assert!(staging_folders(&folder).is_empty());
+    lab.engine.set_fault(None);
+    assert_eq!(lab.engine.restore_last_write(&photo).unwrap().restored(), 1);
+    assert_eq!(read(&photo), original);
+}
+
 /// The path of a named stream of a file (Windows).
 #[cfg(windows)]
 fn stream_of(file: &Path, name: &str) -> PathBuf {
