@@ -285,9 +285,13 @@ pub fn removable<'a>(retained: &'a Retained, key: &str) -> (Vec<&'a RetainedCopy
 /// The key of the line for the photos that a Windows replace left next to the new ones.
 pub const REPLACED: &str = "replaced";
 
-/// The replaced photos that can be removed now. Whether one really goes is decided when it is
-/// asked for, by its content and that of its retained original.
+/// The replaced photos that can be removed now. None in a folder whose file system keeps them
+/// (`replaced_stay`): a removal there is always refused. Whether one really goes is decided when it
+/// is asked for, by its content and that of its retained original.
 pub fn removable_replaced(retained: &Retained) -> Vec<&ReplacedPhoto> {
+    if retained.replaced_stay.is_some() {
+        return Vec::new();
+    }
     let free = |found: &&ReplacedPhoto| found.recorded && !found.needed;
     retained.replaced.iter().filter(free).collect()
 }
@@ -308,6 +312,11 @@ fn replaced_line(here: &Retained) -> Option<RetainedLine> {
     let unknown = here.replaced.iter().filter(|found| !found.recorded).count();
     if unknown > 0 {
         detail.push_str(&format!("; {unknown} without a record, never removed"));
+    }
+    if let Some(why) = &here.replaced_stay {
+        detail.push_str(&format!(
+            ". FastTagger removes them only from a local NTFS disk of a computer with Windows, and {why}"
+        ));
     }
     Some(RetainedLine {
         key: REPLACED.to_string(),
@@ -1023,6 +1032,7 @@ mod tests {
                 bytes: 7,
             }],
             replaced: Vec::new(),
+            replaced_stay: None,
         };
         let others = [RetainedFolder {
             folder: "/b".to_string(),
@@ -1204,6 +1214,23 @@ mod tests {
         let none_free = here(vec![found("4", false, false)]);
         let lines = retained_lines(Some(&none_free), &[], 0);
         assert!(lines.iter().any(|line| line.key == REPLACED && !line.can_remove));
+        // Where the file system keeps them, the line says why, and no "Remove" is offered that
+        // would always be refused.
+        let kept = Retained {
+            replaced_stay: Some("this folder is on a disk with exFAT".to_string()),
+            ..some.clone()
+        };
+        assert!(removable_replaced(&kept).is_empty());
+        let lines = retained_lines(Some(&kept), &[], 0);
+        let line = lines.iter().find(|line| line.key == REPLACED).unwrap();
+        assert!(!line.can_remove);
+        assert!(
+            line.detail.ends_with(
+                "without a record, never removed. FastTagger removes them only from a local NTFS disk of a computer with Windows, and this folder is on a disk with exFAT"
+            ),
+            "{}",
+            line.detail
+        );
     }
 
     /// SPEC.md §5.7: what an edit may make wrong is in the summary of the batch, in the

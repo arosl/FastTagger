@@ -2117,8 +2117,22 @@ pub fn after_replace(_reference: &Path, _photo: &Path) -> Result<()> {
 /// the file system only ever withholds the removal. What allows it are the flushes of the write
 /// itself and the checks of `commit.rs`.
 pub fn replaced_may_go(folder: &Path) -> Result<bool> {
+    Ok(replaced_stays(folder)?.is_none())
+}
+
+/// Why the files that a [`replace`] keeps in this folder stay there, as the end of a sentence;
+/// `None` where they may go ([`replaced_may_go`]). The user sees it beside them: they are full copies
+/// of photos, one for each write, and nothing removes them.
+pub fn replaced_stays(folder: &Path) -> Result<Option<String>> {
+    if !REPLACE_KEEPS_REPLACED {
+        return Ok(Some("this computer does not run Windows".to_string()));
+    }
     let found = filesystem(folder)?;
-    Ok(REPLACE_KEEPS_REPLACED && found.shared.is_none() && found.kind == "NTFS")
+    Ok(match found.shared {
+        Some(shared) => Some(shared),
+        None if found.kind != "NTFS" => Some(format!("this folder is on a disk with {}", found.kind)),
+        None => None,
+    })
 }
 
 /// A file that may be removed, held open: until this value is gone no other program can write to

@@ -3721,6 +3721,10 @@ pub struct Retained {
     pub batches: Vec<RetainedBatch>,
     pub unrecorded: Vec<UnrecordedCopy>,
     pub replaced: Vec<ReplacedPhoto>,
+    /// Why the replaced photos of this folder stay, also on request: a power cut after their
+    /// removal was not tested on its file system (SPEC.md §9.4). `None` where they can go, and
+    /// where there are none.
+    pub replaced_stay: Option<String>,
 }
 
 /// What still needs retained originals: "Cleanup is explicit and can't remove evidence that an
@@ -3846,6 +3850,9 @@ pub fn retained(store: &Store, folder: &Path) -> Result<Retained> {
             photo: found.original_path,
             transaction_id: found.transaction_id,
         });
+    }
+    if !result.replaced.is_empty() {
+        result.replaced_stay = fsops::replaced_stays(folder)?;
     }
     let mut batches: HashMap<String, RetainedBatch> = HashMap::new();
     for (copy, bytes) in found {

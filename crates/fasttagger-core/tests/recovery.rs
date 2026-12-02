@@ -163,11 +163,16 @@ fn replaced_goes(lab: &Lab) -> bool {
 fn check_the_replaced_stays(lab: &Lab, replaced: &[u8], case: &str) {
     let found = moved_aside(&lab.photos());
     assert_eq!(found.len(), 1, "{case}: {found:?}");
-    let listed = retained(lab).replaced;
+    let Retained {
+        replaced: listed,
+        replaced_stay,
+        ..
+    } = retained(lab);
     assert!(
         listed.len() == 1 && listed[0].recorded && !listed[0].needed,
         "{case}: {listed:?}"
     );
+    assert!(replaced_stay.is_some(), "{case}: the page says why it stays");
     let report = remove_replaced(lab, &[listed[0].transaction_id.clone()]);
     assert_eq!((report.removed, report.kept.len()), (0, 1), "{case}: {report:?}");
     assert!(
@@ -4916,6 +4921,72 @@ fn a_rename_keeps_no_replaced_photo_and_a_file_with_such_a_name_is_never_removed
 //
 // None of them can be asked for. Each state is built on disk at the moment of the call, on
 // disposable files, and FastTagger must decide from what is on disk.
+
+/// Where an ordinary write on Windows leaves the photo that its replace kept (SPEC.md §9.4). On a
+/// disk of the machine with NTFS a committed write removes it: the tests' own folder is one, and so
+/// is the root of a sync that has no marks. On a network share, on exFAT and in a folder with the
+/// marks of a sync it stays: one full copy of the photo for each write. The Retained Originals page
+/// then says why, and offers no removal that would be refused.
+#[cfg(windows)]
+#[test]
+fn an_ordinary_write_removes_the_replaced_photo_only_on_the_machines_own_ntfs() {
+    if !writes_here() {
+        return;
+    }
+    let Scene { lab, photo, original } = scene();
+    let on_own_disk = common::other_place_for_photos().is_none();
+    let filesystem = fasttagger_core::fsops::filesystem(&lab.photos()).unwrap();
+    let FileOutcome::Committed { transaction_id, .. } = lab.tag(&photo, "+++new") else {
+        unreachable!("the write commits")
+    };
+    let first = read(&photo);
+    assert!(is_committed(&lab.tag(&photo, "+++later")));
+    let record = lab.engine.store().transaction(&transaction_id).unwrap().unwrap();
+    let found = moved_aside(&lab.photos());
+    let listed = retained(&lab);
+    common::report(&format!(
+        "RECOVERY RUN: replaced photos after two writes on {} ({}): {} left",
+        filesystem.kind,
+        filesystem.shared.as_deref().unwrap_or("a disk of this computer"),
+        found.len()
+    ));
+    let goes = filesystem.kind == "NTFS" && filesystem.shared.is_none();
+    assert!(
+        goes || !on_own_disk,
+        "the tests' own folder is on a disk with NTFS: {filesystem:?}"
+    );
+    if goes {
+        assert!(record.api_backup_removed_ms.is_some(), "{record:?}");
+        assert_eq!(found, Vec::<PathBuf>::new());
+        assert_eq!((listed.replaced, listed.replaced_stay), (Vec::new(), None));
+        return;
+    }
+    assert_eq!(record.api_backup_removed_ms, None);
+    // Each write left the photo as it was before it, complete.
+    assert_eq!(found.len(), 2, "{found:?}");
+    let mut contents: Vec<Vec<u8>> = found.iter().map(|file| read(file)).collect();
+    contents.sort();
+    let mut expected = vec![original, first];
+    expected.sort();
+    assert_eq!(contents, expected);
+    assert!(
+        listed.replaced.iter().all(|found| found.recorded && !found.needed),
+        "{listed:?}"
+    );
+    let why = listed.replaced_stay.expect("the page says why they stay");
+    assert!(
+        why.starts_with("this folder is on") || why.starts_with("a synchronisation program"),
+        "{why}"
+    );
+    let ids: Vec<String> = listed
+        .replaced
+        .iter()
+        .map(|found| found.transaction_id.clone())
+        .collect();
+    let report = remove_replaced(&lab, &ids);
+    assert_eq!((report.removed, report.kept.len()), (0, 2), "{report:?}");
+    assert_eq!(moved_aside(&lab.photos()), found);
+}
 
 /// The ID of the one transaction that is under way in a photo folder: the name of its staging
 /// folder.

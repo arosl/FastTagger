@@ -676,6 +676,8 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 
   The page **Retained Originals** shows these files as "Replaced photos". It removes them when you tell it to, under the same conditions. It never removes a file without a
   record, for example after a power cut. The photo grid does not show these files.
+  In a folder on another file system, or in a folder of a synchronization program, the page tells
+  why the files stay. It shows no button for them there.
 - On exFAT, Windows stores the time of a write in steps of two seconds, rounded up. A photo that
   you just wrote can show a time up to two seconds in the future. Two writes can have the same time.
 - FastTagger does not write a photo that another program has open without sharing its deletion
@@ -841,7 +843,7 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 - The page **Retained Originals** examines only the open folders. It lists other folders from the
   records. A batch is named by its age and its first photo, not by a date.
 - On Windows, the "Replaced photos" on that page have their own button. It works only while the
-  retained original of the same write is there.
+  retained original of the same write is there. It is there only for a folder on a local NTFS disk.
 - If one of several open folders cannot be read, the status line names it, and the other folders
   show. A folder that you open in two ways (by itself and through a link) shows two times. A photo
   staged in both is a conflict at the write.
