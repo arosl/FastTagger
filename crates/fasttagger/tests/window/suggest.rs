@@ -188,7 +188,17 @@ fn the_keywords_of_a_folder_are_read_only_when_its_pictures_have_been_made() {
     let mut window = start(data.path());
     // The decoders stop before they read a photo for its picture.
     window.pictures.shut_at(|seen| matches!(seen, Seen::Picture(_)));
+    // The revisions are slow to come. Where the folder does not give them with the names, no picture
+    // is asked for without them, and nothing is being made: the folder is still being read all the same.
+    window
+        .hold
+        .arm_at(|seen| matches!(seen, Seen::Folder(FolderEvent::Revisions { .. })));
     window.open(photos.path());
+    window.until_held("the indexer has read the revisions");
+    window.turn_for(Duration::from_secs(3));
+    assert_eq!(window.app().suggested(), Some(Vec::new()));
+    assert!(!window.app().keywords_collected());
+    window.hold.release();
     let gate = window.pictures.clone();
     window.until("a decoder starts on a picture", move |_| gate.waiting() > 0);
     // Long after the open, while a picture is being made, no photo is read for its keywords.

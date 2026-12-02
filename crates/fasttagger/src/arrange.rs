@@ -89,6 +89,11 @@ impl Arranging {
         self.revisions += count;
     }
 
+    /// Every photo of a listing of `listed` photos has its revision: no picture waits for one.
+    pub fn has_revisions(&self, listed: usize) -> bool {
+        self.revisions >= listed
+    }
+
     /// Photos of a listing, which are in its order, in the order of the arrangement; in groups, each
     /// group by itself. Until every key has been read, and without anything to sort by, the order
     /// stays.

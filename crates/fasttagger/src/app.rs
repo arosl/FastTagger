@@ -276,9 +276,10 @@ const PICTURE_DISK: u64 = 256 * 1024 * 1024;
 /// How often the keyword list files are looked at, at most.
 const LOOK_EVERY: Duration = Duration::from_millis(400);
 
-/// How long no picture is asked for, made or shown before the keywords of the open folders are read
-/// for the suggestions (as FPT adds an opened folder's keywords to them): opening a folder and browsing
-/// it read what is shown, not the folder (SPEC.md §11.1, §17.6 "bytes read on open").
+/// How long no picture is asked for, made or shown, once the revisions of the open folders are there,
+/// before the keywords of these folders are read for the suggestions (as FPT adds an opened folder's
+/// keywords to them): opening a folder and browsing it read what is shown, not the folder (SPEC.md
+/// §11.1, §17.6 "bytes read on open").
 const COLLECT_AFTER: Duration = Duration::from_secs(2);
 /// How many photos the worker reads for the suggestions at a time. A picture that is asked for waits
 /// for no more of them.
@@ -2233,9 +2234,12 @@ impl App {
         }
         let services = [&self.pictures, &self.photo_pictures];
         let seen = services.map(|service| service.as_ref().map(ThumbnailService::stats).unwrap_or_default());
-        let idle = services
-            .iter()
-            .all(|service| service.as_ref().is_none_or(ThumbnailService::is_idle));
+        // Until the revisions have come, the folder is still being read, and where the listing does not
+        // give them, no picture is asked for: the services have nothing to do, but the pictures are to come.
+        let idle = self.arranging.has_revisions(self.entries.len())
+            && services
+                .iter()
+                .all(|service| service.as_ref().is_none_or(ThumbnailService::is_idle));
         if !idle || seen != self.pictures_seen {
             self.pictures_seen = seen;
             self.pictures_quiet = Instant::now();
