@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 
 PackageIdentifier: arosl.FastTagger
-PackageVersion: "0.1.0"
+PackageVersion: "0.1.1"
 PackageLocale: en-US
 Publisher: arosl
 PublisherUrl: https://github.com/arosl
@@ -17,6 +17,6 @@ Tags:
 - keywords
 - xmp
 - iptc
-ReleaseNotesUrl: https://github.com/arosl/FastTagger/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/arosl/FastTagger/releases/tag/v0.1.1
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0
