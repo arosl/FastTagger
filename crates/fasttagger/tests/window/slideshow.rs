@@ -450,9 +450,14 @@ fn export_writes_the_slides_with_their_captions_as_numbered_jpegs_into_a_new_fol
 
 #[test]
 fn an_export_of_many_slides_goes_in_parts_and_can_be_stopped() {
+    // More slides than the export asks the captions of at once, so that it goes in parts.
+    const SLIDES: usize = 20;
+    // A slide is as large as the window. A debug build draws and encodes a slide of the full window
+    // in more than a second, so the export of all the slides is made in a small window.
+    const SMALL: [f32; 2] = [480.0, 300.0];
     let data = tempfile::tempdir().unwrap();
     let photos = tempfile::tempdir().unwrap();
-    synth::write_folder(photos.path(), 40, 0).unwrap();
+    synth::write_folder(photos.path(), SLIDES as u32, 0).unwrap();
     let out = tempfile::tempdir().unwrap();
     show_settings(
         data.path(),
@@ -465,16 +470,28 @@ fn an_export_of_many_slides_goes_in_parts_and_can_be_stopped() {
     window.open(photos.path());
     window.click_photo("IMG_00001.jpg", Modifiers::NONE);
     window.key_with(Modifiers::COMMAND, Key::A);
+    window.harness.set_size(eframe::egui::Vec2::from(SMALL));
+    window.turn_for(Duration::from_millis(100));
     window.click("Menu");
     window.click("Export Slideshow…");
     window.until("it ended", |app| app.export().is_some_and(|export| !export.running));
     let folder = out.path().join("Slideshow");
     let names = names_in(&folder);
-    assert_eq!(names.len(), 40);
-    assert_eq!((names[0].as_str(), names[39].as_str()), ("0000.jpg", "0039.jpg"));
-    assert_eq!(window.app().export().unwrap().written, 40);
+    assert_eq!(names.len(), SLIDES);
+    assert_eq!(names[0], "0000.jpg");
+    assert_eq!(names[SLIDES - 1], format!("{:04}.jpg", SLIDES - 1));
+    assert_eq!(window.app().export().unwrap().written, SLIDES);
+    let slide = picture(&folder.join("0000.jpg"), FULL).unwrap();
+    assert_eq!(
+        [slide.width as f32, slide.height as f32],
+        SMALL,
+        "a slide is as large as the window"
+    );
 
-    // Stopped, it writes no more after the slide that it is at.
+    // Stopped, it writes no more after the slide that it is at. The slides are as large as the
+    // window of the other tests again, so that the export is still at work when it is stopped.
+    window.harness.set_size(eframe::egui::vec2(1400.0, 900.0));
+    window.turn_for(Duration::from_millis(100));
     window.click("Menu");
     window.click("Export Slideshow…");
     window.until("it has begun", |app| {
@@ -486,7 +503,7 @@ fn an_export_of_many_slides_goes_in_parts_and_can_be_stopped() {
     window.turn_for(Duration::from_millis(500));
     let written = names_in(&out.path().join("Slideshow 2")).len();
     assert!(
-        written < 40 && written <= export.written + 1,
+        written < SLIDES && written <= export.written + 1,
         "{written} after {}",
         export.written
     );
