@@ -426,6 +426,10 @@ pub enum Step {
     /// The journal says `PREPARED`.
     PreparedRecorded,
     Verified,
+    /// Right before the retained copy, written, flushed and read back, is given the photo's
+    /// attributes. An error here is no interruption: it stands for the error of that call, and the
+    /// transaction goes on as after it. Not in [`Step::ALL`].
+    BackupAttributesCall,
     /// The retained copy of what is being replaced exists, flushed and verified.
     BackupCreated,
     /// The journal says `COMMITTING`.
@@ -1467,9 +1471,15 @@ struct Transaction<'a> {
 
 impl Transaction<'_> {
     fn save(&mut self, state: TxState, detail: &str) -> Result<()> {
+        self.save_with(state, detail, None)
+    }
+
+    /// [`Transaction::save`], with the record of a retained copy (`copy`) in the same database
+    /// transaction.
+    fn save_with(&mut self, state: TxState, detail: &str, copy: Option<&BackupRecord>) -> Result<()> {
         self.record.state = state;
         self.record.detail = detail.to_string();
-        self.ctx.store.save_transaction(&self.record, None, None)
+        self.ctx.store.save_transaction(&self.record, copy, None)
     }
 
     /// Ends the transaction in `state` and returns `outcome`. A transaction that failed without
@@ -1478,7 +1488,21 @@ impl Transaction<'_> {
     /// retained copy and the record, which the Recovery view shows until the user dismisses it.
     /// If even the journal cannot be written, the outcome says so and nothing is tidied up.
     fn end(&mut self, state: TxState, detail: &str, outcome: FileOutcome) -> FileOutcome {
-        match self.save(state, detail) {
+        self.end_with(state, detail, outcome, None)
+    }
+
+    /// [`Transaction::end`] of a transaction that retained `copy`, whole, before the journal's
+    /// `COMMITTING` recorded it. The copy stays, as every retained original does (SPEC.md §8.8),
+    /// and gets its record in the save that ends the transaction: the user finds it with its batch
+    /// and can have it removed. Its record says `reserved`, so it is offered for no restore.
+    fn end_with(
+        &mut self,
+        state: TxState,
+        detail: &str,
+        outcome: FileOutcome,
+        copy: Option<&BackupRecord>,
+    ) -> FileOutcome {
+        match self.save_with(state, detail, copy) {
             Ok(()) => {
                 if matches!(state, TxState::Failed | TxState::PreparationFailed) {
                     let _ = fsops::remove_own_tree(Path::new(&self.record.staging_dir));
@@ -1672,10 +1696,16 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     // A new copy is made of the bytes that the transaction read of the photo, which are the source
     // revision; the check right before the replace reads the photo whole, and so the photo that is
     // replaced is the one that is retained, and the photo is not read for the copy again. The copy
-    // is read back, and then given the photo's attributes.
+    // is read back, and then given the photo's attributes. A new copy that reads back whole has no
+    // record until the journal's `COMMITTING`: where the transaction ends before that, the copy gets
+    // its record then ([`Transaction::end_with`]).
+    let mut whole = false;
     let retained = if new_copy {
         retain(ctx, tx.protection, backup_dir, &backup_path, source_bytes).and_then(|copy| {
-            fsops::give_attributes(photo, photo_attributes, &backup_path, Modified::Kept).map(|()| copy)
+            whole = copy.0 == source.sha256;
+            ctx.at(Step::BackupAttributesCall)
+                .and_then(|()| fsops::give_attributes(photo, photo_attributes, &backup_path, Modified::Kept))
+                .map(|()| copy)
         })
     } else {
         Ok((backup.sha256.clone(), backup.size))
@@ -1699,7 +1729,9 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
             );
         }
         Err(e) => {
-            return tx.end(
+            // A copy that was written whole and is still there stays, with its record.
+            let there = whole && matches!(fsops::identity(&backup_path), Ok(Some(_)));
+            return tx.end_with(
                 TxState::Failed,
                 "the copy to retain could not be made",
                 FileOutcome::Refused(Refusal::new(
@@ -1709,6 +1741,7 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
                         e.message
                     ),
                 )),
+                there.then_some(&backup),
             );
         }
     };
@@ -1722,11 +1755,13 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     tx.record.state = TxState::Committing;
     tx.record.detail = "a copy is retained; the replace is next".to_string();
     if let Err(e) = ctx.store.save_transaction(&tx.record, Some(&backup), None) {
-        // Without the record of intent the destination is not touched.
-        return tx.end(
+        // Without the record of intent the destination is not touched. The end tries once more to
+        // record a new copy; one that is retained again has its record already.
+        return tx.end_with(
             TxState::Failed,
             "the journal could not record the write",
             FileOutcome::Failed(e),
+            new_copy.then_some(&backup),
         );
     }
     if let Err(e) = ctx.at(Step::CommittingRecorded) {
@@ -2946,6 +2981,19 @@ fn backup_of(record: &TransactionRecord, state: &str, committed: Option<String>)
     })
 }
 
+/// The record of the copy that a transaction which ends now without a replace retained (`valid`:
+/// it is there, with the bytes of the replaced revision), where the copy has none: the transaction
+/// stopped after the copy was made and before the journal's `COMMITTING` recorded it. The copy stays,
+/// as every retained original does, and the user finds it with its batch and can have it removed
+/// (SPEC.md §8.8). Its record says `reserved`, so it is offered for no restore. A record that there is
+/// already stays as it is.
+fn unrecorded_copy(store: &Store, record: &TransactionRecord, valid: bool) -> Result<Option<BackupRecord>> {
+    match backup_of(record, "reserved", None) {
+        Some(copy) if valid => Ok(store.backup(&copy.id)?.is_none().then_some(copy)),
+        _ => Ok(None),
+    }
+}
+
 /// Applies a decision to the journal. Files are only ever removed from a staging folder whose
 /// transaction ended without touching the destination.
 fn settle(
@@ -3018,7 +3066,8 @@ fn settle(
             let _ = fsops::remove_own_tree(Path::new(&record.staging_dir));
         }
         Decision::BackToPending => {
-            ctx.store.save_transaction(record, None, None)?;
+            let copy = unrecorded_copy(ctx.store, record, seen.backup_valid)?;
+            ctx.store.save_transaction(record, copy.as_ref(), None)?;
             let _ = fsops::remove_own_tree(Path::new(&record.staging_dir));
         }
         _ if already_recorded => {}
@@ -3177,7 +3226,9 @@ pub fn resolve(ctx: &CommitContext<'_>, transaction_id: &str, resolution: Resolu
             ctx.store.set_backup_state(restored, "restored")?;
         }
     } else {
-        ctx.store.save_transaction(&record, None, None)?;
+        // The copy is still there where it was put back: a copy of it was published.
+        let copy = unrecorded_copy(ctx.store, &record, seen.backup_valid)?;
+        ctx.store.save_transaction(&record, copy.as_ref(), None)?;
     }
     Ok(Recovered {
         transaction_id: record.id.clone(),

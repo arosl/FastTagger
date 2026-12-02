@@ -265,11 +265,18 @@ fn check_recovered_edits(lab: &Lab, photo: &Path, original: &[u8], step: Step, e
     check_moved_aside(lab, original, step);
     assert_eq!(read(photo), on_disk, "{step:?}: the photo has nothing to do with it");
     let inventory = lab.engine.inventory(photo.parent().unwrap()).unwrap();
-    assert_eq!(
-        lab.engine.retained(photo.parent().unwrap()).unwrap().unrecorded.len(),
-        usize::from(step == Step::BackupCreated),
-        "{step:?}: only a copy made just before its record is without one"
-    );
+    // A copy made before its record gets one when recovery ends its transaction.
+    let shown = lab.engine.retained(photo.parent().unwrap()).unwrap();
+    assert_eq!(shown.unrecorded, [], "{step:?}");
+    let made = Step::ALL
+        .iter()
+        .skip_while(|at| **at != Step::BackupCreated)
+        .any(|at| *at == step);
+    let of_photo = copies_of(&shown)
+        .into_iter()
+        .filter(|copy| Path::new(&copy.photo) == photo)
+        .count();
+    assert_eq!(of_photo, usize::from(made), "{step:?}: {shown:?}");
     assert_eq!(
         inventory.orphan_staging.len(),
         usize::from(step == Step::CommittedRecorded),
@@ -2503,6 +2510,67 @@ fn a_replace_that_fails_leaves_its_copy_where_the_user_sees_and_removes_it() {
     assert!(is_committed(&write_one(&lab)), "the edit is written later");
 }
 
+#[test]
+fn a_write_that_fails_before_its_copy_is_recorded_leaves_the_copy_where_the_user_sees_and_removes_it() {
+    if !writes_here() {
+        return;
+    }
+    // The copy is written and read back whole, and then cannot be given the photo's attributes: the
+    // write fails before the journal's COMMITTING records the copy. The photo stays as it was, and
+    // the copy stays, as every retained original does (SPEC.md §8.8). It gets its record with the
+    // end of the transaction: the user sees it with its batch, it is offered for no restore, and the
+    // user can remove it; then nothing of the write is left.
+    let Scene {
+        mut lab,
+        photo,
+        original,
+    } = scene();
+    lab.stage(&photo, "+++new");
+    let folder = lab.photos();
+    let before = files_under(&folder);
+    lab.engine.set_fault(Some(Box::new(|step| {
+        if step == Step::BackupAttributesCall {
+            Err(Error::new(
+                ErrorKind::Io,
+                "the attributes could not be given (the test)",
+            ))
+        } else {
+            Ok(())
+        }
+    })));
+    let report = lab.write();
+    lab.engine.set_fault(None);
+    let outcome = &report.files[0].1;
+    assert_eq!(refusal_code(outcome), Some(RefusalCode::BackupFailed), "{outcome:?}");
+    assert_eq!(read(&photo), original);
+    assert!(has_the_time_of(&photo, true), "{:?}", modified(&photo));
+    assert_eq!(lab.engine.pending().unwrap().len(), 1, "the edit stays");
+    assert!(lab.engine.recovery_items().unwrap().is_empty());
+    assert!(lab.engine.store().open_transactions().unwrap().is_empty());
+    assert!(lab.engine.recover().unwrap().is_empty());
+
+    let shown = retained(&lab);
+    assert_eq!(shown.unrecorded, [], "{shown:?}");
+    assert_eq!(shown.batches.len(), 1, "{shown:?}");
+    assert_eq!(shown.batches[0].batch_id, report.batch_id);
+    let copies = copies_of(&shown);
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(Path::new(&copies[0].photo), photo);
+    assert_eq!(copies[0].bytes, original.len() as u64);
+    assert!(!copies[0].needed && !copies[0].photo_missing, "{copies:?}");
+    assert_eq!(read(&place_of(&lab, &copies[0].backup_id)), original);
+    assert!(lab.engine.last_write(&photo).unwrap().is_none(), "no restore from it");
+    assert!(lab.engine.restorable_batch().unwrap().is_none(), "no restore from it");
+
+    let removed = remove(&lab, &[copies[0].backup_id.clone()]);
+    assert_eq!(removed.removed, 1, "{removed:?}");
+    assert_eq!(files_under(&folder), before, "nothing of the write is left");
+    assert!(lab.engine.inventory(&folder).unwrap().orphan_staging.is_empty());
+    assert!(is_committed(&write_one(&lab)), "the edit is written later");
+    assert_eq!(lab.keywords(&photo), "old; new;");
+    assert_eq!(self::copies(&lab).len(), 1, "the write retains one copy");
+}
+
 /// Closes a folder to everybody, or opens it again: nothing in it can then be examined.
 #[cfg(unix)]
 fn close_to_everybody(folder: &Path, closed: bool) {
@@ -4688,37 +4756,64 @@ fn a_photo_that_is_neither_version_after_a_crash_is_a_conflict_and_everything_is
     if !writes_here() {
         return;
     }
-    let (lab, photo, original) = interrupted_write(Step::BeforeReplace);
-    let record = lab.engine.store().open_transactions().unwrap().remove(0);
-    let (kept, prepared) = (
-        record.backup_path.clone().unwrap(),
-        record.prepared_path.clone().unwrap(),
-    );
-    std::fs::write(&photo, b"saved by another program").unwrap();
+    // The crash came before the journal's COMMITTING recorded the copy, or after.
+    for step in [Step::BackupCreated, Step::BeforeReplace] {
+        let (lab, photo, original) = interrupted_write(step);
+        let record = lab.engine.store().open_transactions().unwrap().remove(0);
+        let (kept, prepared) = (
+            record.backup_path.clone().unwrap(),
+            record.prepared_path.clone().unwrap(),
+        );
+        std::fs::write(&photo, b"saved by another program").unwrap();
 
-    let recovered = lab.engine.recover().unwrap();
-    assert_eq!(
-        (recovered[0].decision, recovered[0].state),
-        (Some(Decision::Conflict), TxState::Conflict)
-    );
-    assert_eq!(read(&photo), b"saved by another program");
-    assert_eq!(read(Path::new(&kept)), original, "the retained copy of the original");
-    assert!(Path::new(&prepared).is_file(), "the prepared file");
-    assert!(lab.engine.inventory(&lab.photos()).unwrap().orphan_staging.is_empty());
-    assert_eq!(
-        lab.engine.clean_staging(&lab.photos()).unwrap(),
-        0,
-        "evidence under review is not cleaned up"
-    );
+        let recovered = lab.engine.recover().unwrap();
+        assert_eq!(
+            (recovered[0].decision, recovered[0].state),
+            (Some(Decision::Conflict), TxState::Conflict),
+            "{step:?}"
+        );
+        assert_eq!(read(&photo), b"saved by another program", "{step:?}");
+        assert_eq!(
+            read(Path::new(&kept)),
+            original,
+            "{step:?}: the retained copy of the original"
+        );
+        assert!(Path::new(&prepared).is_file(), "{step:?}: the prepared file");
+        assert!(
+            lab.engine.inventory(&lab.photos()).unwrap().orphan_staging.is_empty(),
+            "{step:?}"
+        );
+        assert_eq!(
+            lab.engine.clean_staging(&lab.photos()).unwrap(),
+            0,
+            "{step:?}: evidence under review is not cleaned up"
+        );
+        assert!(copies(&lab).iter().all(|copy| copy.needed), "{step:?}");
 
-    // The user has seen it. The leftover working files can then be removed on request; the
-    // retained copy is never removed.
-    lab.engine.resolve(&record.id, Resolution::AcceptCurrent).unwrap();
-    assert_eq!(read(&photo), b"saved by another program");
-    assert_eq!(lab.engine.inventory(&lab.photos()).unwrap().orphan_staging.len(), 1);
-    assert_eq!(lab.engine.clean_staging(&lab.photos()).unwrap(), 1);
-    assert!(!Path::new(&prepared).exists());
-    assert_eq!(read(Path::new(&kept)), original);
+        // The user has seen it. The leftover working files can then be removed on request; the
+        // retained copy is never removed by itself. It is listed with its batch, and goes on request.
+        lab.engine.resolve(&record.id, Resolution::AcceptCurrent).unwrap();
+        assert_eq!(read(&photo), b"saved by another program", "{step:?}");
+        assert_eq!(
+            lab.engine.inventory(&lab.photos()).unwrap().orphan_staging.len(),
+            1,
+            "{step:?}"
+        );
+        assert_eq!(lab.engine.clean_staging(&lab.photos()).unwrap(), 1, "{step:?}");
+        assert!(!Path::new(&prepared).exists(), "{step:?}");
+        assert_eq!(read(Path::new(&kept)), original, "{step:?}");
+        let shown = retained(&lab);
+        assert_eq!(shown.unrecorded, [], "{step:?}");
+        let found = copies_of(&shown);
+        assert_eq!(found.len(), 1, "{step:?}: {found:?}");
+        assert!(!found[0].needed, "{step:?}: {found:?}");
+        assert!(
+            lab.engine.last_write(&photo).unwrap().is_none(),
+            "{step:?}: no restore from it"
+        );
+        assert_eq!(remove(&lab, &[found[0].backup_id.clone()]).removed, 1, "{step:?}");
+        assert!(!Path::new(&kept).exists(), "{step:?}");
+    }
 }
 
 #[test]
@@ -7182,14 +7277,15 @@ fn an_original_that_an_open_transaction_needs_is_not_removed() {
             Decision::BackToPending
         };
         assert_eq!(recovered[0].decision, Some(expected), "{step:?}");
+        // A copy that was made before its record has one now.
         let found = copies(&lab);
+        assert_eq!(found.len(), 1 + usize::from(made), "{step:?}: {found:?}");
         assert!(found.iter().all(|copy| !copy.needed), "{step:?}: {found:?}");
         assert_eq!(remove(&lab, &every_copy(&lab)).removed, found.len(), "{step:?}");
-        // A copy that was made just before its record stays: it is without one.
-        assert_eq!(
-            retained(&lab).unrecorded.len(),
-            usize::from(step == Step::BackupCreated),
-            "{step:?}"
+        let left = retained(&lab);
+        assert!(
+            left.batches.is_empty() && left.unrecorded.is_empty(),
+            "{step:?}: {left:?}"
         );
         assert_eq!(read(&photo), on_disk, "{step:?}");
     }
