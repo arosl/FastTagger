@@ -3423,7 +3423,8 @@ fn told_elsewhere(store: &Store, kind: &str) {
 /// when the photo can be had without it, whatever happens next: the photo is in its place and
 /// forced to the disk with its folder, and the retained original is there, with the same bytes and
 /// the same attributes, and forced to the disk too. The file that goes is the recorded one, by its
-/// identity and its content; it is held open from the check to its removal, so that it is no other.
+/// identity and its content (on FAT and exFAT by all of its identity but the number that a rename
+/// changes there); it is held open from the check to its removal, so that it is no other.
 /// What cannot be established keeps it.
 ///
 /// The journal says so before the file goes. An interruption leaves a complete file or none.
@@ -3482,7 +3483,14 @@ fn remove_moved_aside(ctx: &CommitContext<'_>, record: &mut TransactionRecord, f
     let Some(held) = fsops::hold(&aside)? else {
         return refuse_removal(NotTheRecordedFile, "it is not there any more");
     };
-    if held.revision()? != record.source {
+    let mut found = held.revision()?;
+    if fsops::renames_renumber(folder)? {
+        // There the replace may have given the photo a new number with its new name: it is told
+        // by its name, its content, its size, its time and its flags, and the retained original
+        // must have the same (below).
+        found.identity.file = record.source.identity.file;
+    }
+    if found != record.source {
         return refuse_removal(
             NotTheRecordedFile,
             "the file in its place is not the photo that the replace kept; it is left alone",

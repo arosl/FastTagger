@@ -2111,11 +2111,9 @@ pub fn after_replace(_reference: &Path, _photo: &Path) -> Result<()> {
 
 /// Whether the file that a [`replace`] in this folder kept may be removed once the new one has been
 /// flushed (SPEC.md §9.4: "only where the qualified file-system procedure shows that removing it
-/// can't leave the photo unrecoverable after a power cut"). The power of a machine was cut around
-/// the replace, the flushes and the removal on NTFS alone (the write stopped at a named step, the power was cut and the check ran
-/// after the restart; the runs are in the gate record), and no result is taken over for another file system. So the name of
-/// the file system only ever withholds the removal. What allows it are the flushes of the write
-/// itself and the checks of `commit.rs`.
+/// can't leave the photo unrecoverable after a power cut"). So the name of the file system only
+/// ever withholds the removal. What allows it are the flushes of the write itself and the checks of
+/// `commit.rs`.
 pub fn replaced_may_go(folder: &Path) -> Result<bool> {
     Ok(replaced_stays(folder)?.is_none())
 }
@@ -2130,9 +2128,27 @@ pub fn replaced_stays(folder: &Path) -> Result<Option<String>> {
     let found = filesystem(folder)?;
     Ok(match found.shared {
         Some(shared) => Some(shared),
-        None if found.kind != "NTFS" => Some(format!("this folder is on a disk with {}", found.kind)),
+        None if !POWER_CUT_ON.contains(&found.kind.as_str()) => {
+            Some(format!("this folder is on a disk with {}", found.kind))
+        }
         None => None,
     })
+}
+
+/// The file systems, as Windows names them, on which the power of a machine was cut around the
+/// replace, the flushes and the removal: the write stopped at a named step, the power was cut, and
+/// the check ran after the restart (the runs are in the gate record). NTFS on the machine's own
+/// disk; exFAT on a virtual disk of the machine (the photos there, FastTagger's data on NTFS). No
+/// result is taken over for another file system, nor for a share or a synchronised folder.
+const POWER_CUT_ON: [&str; 2] = ["NTFS", "exFAT"];
+
+/// Whether a rename may give a file another number on the file system of `folder`. Windows numbers a
+/// file on FAT and exFAT by the place of its entry in the folder, and a rename can write the entry
+/// in another place. Observed on exFAT: the photo that a replace kept under its longer name had
+/// another number than the photo had before, and the same size, time and flags. NTFS keeps the
+/// number of a file whatever its name.
+pub fn renames_renumber(folder: &Path) -> Result<bool> {
+    Ok(matches!(filesystem(folder)?.kind.as_str(), "exFAT" | "FAT" | "FAT32"))
 }
 
 /// A file that may be removed, held open: until this value is gone no other program can write to
@@ -5297,11 +5313,9 @@ mod tests {
         assert!(hold(&a).unwrap().is_some_and(|held| held.remove().is_err()));
         assert_eq!(std::fs::read(&a).unwrap(), b"protected");
         win::set_attributes(&a, 0x80).unwrap();
-        // This folder is on the file system that the power cuts were made on.
-        assert_eq!(
-            replaced_may_go(dir.path()).unwrap(),
-            filesystem(dir.path()).unwrap().kind == "NTFS"
-        );
+        // This folder is on a file system that the power cuts were made on.
+        let kind = filesystem(dir.path()).unwrap().kind;
+        assert_eq!(replaced_may_go(dir.path()).unwrap(), kind == "NTFS" || kind == "exFAT");
     }
 
     #[cfg(unix)]

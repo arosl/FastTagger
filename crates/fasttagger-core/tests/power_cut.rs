@@ -9,6 +9,9 @@
 //! for the record. Neither runs by itself. Ending a process is not a power cut, so nothing here
 //! stands for one where no power was cut; the one ordinary test runs the two parts around the kill
 //! of a process, so that the program itself is known to work and to tell a loss from a pass.
+//!
+//! The photo is in the folder of the run, or, with `FASTTAGGER_POWER_PHOTOS_IN`, in a folder on
+//! another volume: the file system under test. FastTagger's own data stays in the folder of the run.
 
 mod common;
 
@@ -35,10 +38,10 @@ const STEPS: [Step; 7] = [
 ];
 
 /// One more place for a cut: the replaced photo has been removed, and that has reached the disk.
-/// FastTagger does not flush a removal, and nothing here does it either: Windows is given time to
-/// write it by itself.
+/// FastTagger does not flush a removal; Windows writes it in its own time, which on exFAT was more
+/// than 20 seconds (on NTFS less). So this program flushes the folder of the photo after the
+/// removal, and then the power is cut: the state that the removal leaves, whenever it is written.
 const LATER: &str = "ReplacedRemovedLater";
-const TIME_TO_REACH_THE_DISK: Duration = Duration::from_secs(20);
 
 /// From this step on the new photo and its folder have been forced to the disk: no power cut may
 /// take the photo away. This is what the removal of the replaced photo rests on. (What the flush of
@@ -80,6 +83,14 @@ fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// The folder of the photo: `photos` in the folder of the run `dir`, or in the folder that
+/// `FASTTAGGER_POWER_PHOTOS_IN` names.
+fn photos_folder(dir: &Path) -> PathBuf {
+    environment("FASTTAGGER_POWER_PHOTOS_IN")
+        .map_or_else(|| dir.to_path_buf(), PathBuf::from)
+        .join("photos")
+}
+
 /// Before the cut, on a machine that loses its power at `AT`.
 #[test]
 #[ignore = "runs before a power cut, and as a second process of the test in this file"]
@@ -88,8 +99,9 @@ fn write() {
         return;
     };
     let (cut, step) = the_cut();
-    let photos = dir.join("photos");
+    let photos = photos_folder(&dir);
     let photo = photos.join("a.jpg");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&photos).unwrap();
     std::fs::write(&photo, original()).unwrap();
     let mut engine = common::engine(&dir.join("data"));
@@ -107,19 +119,26 @@ fn write() {
     for file in [photo.as_path(), engine.store().path(), &log] {
         fasttagger_core::fsops::flush_path(file).unwrap();
     }
-    for folder in [&photos, &dir.join("data"), &dir] {
+    // The folders that were just made, with their entries in the folders above them.
+    let data = dir.join("data");
+    for folder in photos.ancestors().take(3).chain([data.as_path(), dir.as_path()]) {
         assert!(
             fasttagger_core::fsops::sync_dir(folder),
-            "a folder cannot be flushed here"
+            "{}: a folder cannot be flushed here",
+            folder.display()
         );
     }
 
+    let folder = photos.clone();
     engine.set_fault(Some(Box::new(move |at| {
         if at != step {
             return Ok(());
         }
         if cut == LATER {
-            std::thread::sleep(TIME_TO_REACH_THE_DISK);
+            assert!(
+                fasttagger_core::fsops::sync_dir(&folder),
+                "the folder cannot be flushed"
+            );
         }
         // The last thing that this machine says. The power goes while the process sleeps.
         println!("AT {cut}.");
@@ -128,8 +147,25 @@ fn write() {
         Err(Error::internal("nobody cut the power"))
     })));
     let report = engine.write(&AtomicBool::new(false), &mut |_, _| {}).unwrap();
-    let committed = matches!(report.files[0].1, FileOutcome::Committed { .. });
-    println!("NOT CUT committed={committed}");
+    let FileOutcome::Committed { transaction_id, .. } = &report.files[0].1 else {
+        println!("NOT CUT committed=false {:?}", report.files[0].1);
+        return;
+    };
+    // The step was a later one than the write got to: what kept the replaced photo, as the removal
+    // on request says it.
+    engine.set_fault(None);
+    let asked = engine
+        .remove_replaced(
+            std::slice::from_ref(transaction_id),
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap();
+    let kept: Vec<String> = asked.kept.iter().map(|(_, why)| why.message().to_string()).collect();
+    println!(
+        "NOT CUT committed=true removed_on_request={} kept={kept:?}",
+        asked.removed
+    );
 }
 
 /// What became of the photo, in the words of the record.
@@ -173,10 +209,12 @@ fn check() {
         return;
     };
     let (cut, step) = the_cut();
-    let photos = dir.join("photos");
+    let photos = photos_folder(&dir);
     let photo = photos.join("a.jpg");
     let engine = common::engine(&dir.join("data"));
     let on_disk = version(&photo, &engine);
+    // Where the photo was: the record names the file system, as this machine says it.
+    let filesystem = fasttagger_core::fsops::filesystem(&photos).unwrap();
     let aside: Vec<PathBuf> = std::fs::read_dir(&photos)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -197,13 +235,15 @@ fn check() {
         .collect();
     let after = version(&photo, &engine);
     println!(
-        "CHECK step={cut} photo={on_disk:?} aside={} aside_is_old={aside_is_old} retained_is_old={retained_is_old} journal={journal} recovery={} after={after:?}",
+        "CHECK step={cut} photo={on_disk:?} aside={} aside_is_old={aside_is_old} retained_is_old={retained_is_old} journal={journal} recovery={} after={after:?} filesystem={}{}",
         aside.len(),
         if decisions.is_empty() {
             "none".to_string()
         } else {
             decisions.join("+")
         },
+        filesystem.kind,
+        if filesystem.shared.is_some() { ",shared" } else { "" },
     );
 
     // The photo itself is never lost or left corrupt (SPEC.md §4.1).
@@ -284,21 +324,26 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// One of the two parts, as a second process.
-fn part(name: &str, dir: &Path, step: Step) -> std::process::Command {
+/// One of the two parts, as a second process, with the photos in the folder of the run or in
+/// `photos_in`.
+fn part(name: &str, dir: &Path, step: Step, photos_in: Option<&Path>) -> std::process::Command {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", name, "--ignored", "--nocapture"])
         .env("FASTTAGGER_POWER_DIR", dir)
         .env("FASTTAGGER_POWER_STEP", format!("{step:?}"))
+        .env_remove("FASTTAGGER_POWER_PHOTOS_IN")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped());
+    if let Some(folder) = photos_in {
+        command.env("FASTTAGGER_POWER_PHOTOS_IN", folder);
+    }
     command
 }
 
 /// Writes up to the step in a second process, and kills it there.
-fn write_and_kill(dir: &Path, step: Step) {
-    let mut child = part("write", dir, step).spawn().unwrap();
+fn write_and_kill(dir: &Path, step: Step, photos_in: Option<&Path>) {
+    let mut child = part("write", dir, step, photos_in).spawn().unwrap();
     let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
     let until = Instant::now() + Duration::from_secs(100);
     loop {
@@ -316,8 +361,8 @@ fn write_and_kill(dir: &Path, step: Step) {
 }
 
 /// Runs the check, and returns whether it passed and everything that it printed.
-fn checked(dir: &Path, step: Step) -> (bool, String) {
-    let done = part("check", dir, step).output().unwrap();
+fn checked(dir: &Path, step: Step, photos_in: Option<&Path>) -> (bool, String) {
+    let done = part("check", dir, step, photos_in).output().unwrap();
     (
         done.status.success(),
         String::from_utf8_lossy(&done.stdout).into_owned(),
@@ -330,8 +375,8 @@ fn the_parts_of_the_power_cut_test_work_around_the_kill_of_a_process() {
     // only that the parts find the step, the files and the journal.
     for step in [Step::BeforeReplace, Step::Replaced, Step::DestinationSynced] {
         let dir = tempfile::tempdir().unwrap();
-        write_and_kill(dir.path(), step);
-        let (passed, said) = checked(dir.path(), step);
+        write_and_kill(dir.path(), step, None);
+        let (passed, said) = checked(dir.path(), step, None);
         assert!(passed && said.contains("CHECK PASS"), "{step:?}: {said}");
         let expected = if step == Step::BeforeReplace {
             "photo=Old"
@@ -342,7 +387,23 @@ fn the_parts_of_the_power_cut_test_work_around_the_kill_of_a_process() {
             said.contains(expected) && said.contains("journal=COMMITTING"),
             "{step:?}: {said}"
         );
+        assert!(dir.path().join("photos").join("a.jpg").is_file(), "{step:?}");
     }
+    // With the photo in a folder of its own (on another volume in a power cut), and the data where
+    // it was. The check looks at the photo there, and names its file system.
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    write_and_kill(dir.path(), Step::DestinationSynced, Some(elsewhere.path()));
+    assert!(!dir.path().join("photos").exists());
+    let (passed, said) = checked(dir.path(), Step::DestinationSynced, Some(elsewhere.path()));
+    let filesystem = fasttagger_core::fsops::filesystem(elsewhere.path()).unwrap().kind;
+    assert!(
+        passed && said.contains("photo=New") && said.contains(&format!(" filesystem={filesystem}")),
+        "{said}"
+    );
+    // Told nothing of that folder, the check does not find the photo.
+    let (passed, said) = checked(dir.path(), Step::DestinationSynced, None);
+    assert!(!passed, "{said}");
     // And that the check tells a loss from a pass.
     type Loss = fn(&Path);
     let losses: [(&str, Loss); 4] = [
@@ -358,9 +419,9 @@ fn the_parts_of_the_power_cut_test_work_around_the_kill_of_a_process() {
     ];
     for (loss, make_it) in losses {
         let dir = tempfile::tempdir().unwrap();
-        write_and_kill(dir.path(), Step::DestinationSynced);
+        write_and_kill(dir.path(), Step::DestinationSynced, None);
         make_it(&dir.path().join("photos").join("a.jpg"));
-        let (passed, said) = checked(dir.path(), Step::DestinationSynced);
+        let (passed, said) = checked(dir.path(), Step::DestinationSynced, None);
         assert!(!passed, "{loss}: {said}");
     }
     common::report(

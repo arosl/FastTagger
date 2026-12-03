@@ -153,7 +153,7 @@ fn moved_aside(photos: &Path) -> Vec<PathBuf> {
 }
 
 /// Whether the photo that a Windows replace kept is removed where the photos of this lab are: only on
-/// the file system that the power was cut on (SPEC.md §9.4). Elsewhere every replace leaves one.
+/// the file systems that the power was cut on (SPEC.md §9.4). Elsewhere every replace leaves one.
 fn replaced_goes(lab: &Lab) -> bool {
     !cfg!(windows) || fasttagger_core::fsops::replaced_may_go(&lab.photos()).unwrap()
 }
@@ -5438,6 +5438,16 @@ fn a_replaced_photo_is_kept_when_its_removal_could_lose_something() {
                 let other = aside.with_file_name(named("a.jpg.fasttagger-api-0123456789abcdef0123456789abcdef"));
                 std::fs::rename(aside, &other).unwrap();
                 std::fs::copy(&other, aside).unwrap();
+                // The copy has all that the kept photo has, but its number: its creation time too.
+                let created = std::fs::metadata(&other).unwrap().created().unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(aside)
+                    .and_then(|file| {
+                        use std::os::windows::fs::FileTimesExt;
+                        file.set_times(std::fs::FileTimes::new().set_created(created))
+                    })
+                    .unwrap();
                 let listed = retained(lab).replaced;
                 assert_eq!(listed.len(), 2);
                 assert!(listed.iter().any(|found| !found.recorded), "{listed:?}");
@@ -5456,15 +5466,36 @@ fn a_replaced_photo_is_kept_when_its_removal_could_lose_something() {
         {
             continue;
         }
+        if case == "something was added to it in a named stream" {
+            let probe = Lab::new().dir;
+            let file = probe.beside().join("streams");
+            std::fs::write(&file, b"").unwrap();
+            let made = std::fs::write(stream_of(&file, "probe"), b"").map_err(|e| e.to_string());
+            if !common::made_here("RECOVERY", "a replaced photo with an added named stream is kept", made) {
+                continue;
+            }
+        }
         let Scene { lab, photo, original } = scene();
         let (lab, transaction_id) = write_that_leaves_the_replaced_photo(lab, &photo);
         let aside = lab
             .photos()
             .join(named(&format!("a.jpg.fasttagger-api-{transaction_id}")));
         let record = lab.engine.store().transaction(&transaction_id).unwrap().unwrap();
-        deed(&lab, &photo, &aside, Path::new(record.backup_path.as_deref().unwrap()));
+        let retained_original = PathBuf::from(record.backup_path.as_deref().unwrap());
+        deed(&lab, &photo, &aside, &retained_original);
         let before = names(&lab.photos());
         let report = remove_replaced(&lab, std::slice::from_ref(&transaction_id));
+        if case == "there is no record of it" && fasttagger_core::fsops::renames_renumber(&lab.photos()).unwrap() {
+            // Where a rename may give a file another number, a copy under the kept photo's name with
+            // its bytes, size, times and flags cannot be told from it, and goes. Nothing is lost:
+            // the retained original has all of that, and the file without a record stays.
+            assert_eq!((report.removed, report.kept.len()), (1, 0), "{case}: {report:?}");
+            assert!(!aside.exists(), "{case}");
+            let unrecorded = aside.with_file_name(named("a.jpg.fasttagger-api-0123456789abcdef0123456789abcdef"));
+            assert_eq!(read(&unrecorded), original, "{case}");
+            assert_eq!(read(&retained_original), original, "{case}");
+            continue;
+        }
         assert_eq!((report.removed, report.kept.len()), (0, 1), "{case}: {report:?}");
         assert!(report.kept[0].1.message().contains(reason), "{case}: {report:?}");
         assert_eq!(names(&lab.photos()), before, "{case}");
