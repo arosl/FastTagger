@@ -220,7 +220,10 @@ fn cuts_as_recorded(record: &serde_json::Value) -> (Vec<String>, Vec<Vec<String>
         let passed = of_it.iter().all(|cut| cut[result] == "PASS");
         assert_eq!(report["result"] == "PASS", passed, "{place}");
         // The claim: from the flush of the photo and its folder on, the new photo is there.
-        let before_the_flush = matches!(place.as_str(), "BeforeReplace" | "Replaced" | "PhotoFlushed");
+        let before_the_flush = matches!(
+            place.as_str(),
+            "BeforeReplace" | "Replaced" | "StagingRemoved" | "PhotoFlushed"
+        );
         assert!(before_the_flush || report["photo"] == "New", "{place}");
     }
     // The control: without a flush the replace was lost. And the state that the removal leaves.

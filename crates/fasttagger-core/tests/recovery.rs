@@ -137,7 +137,7 @@ fn stop_at(step: Step) -> Fault {
 fn replaced_at(step: Step) -> bool {
     matches!(
         step,
-        Step::Replaced | Step::PhotoFlushed | Step::DestinationSynced | Step::CommittedRecorded
+        Step::Replaced | Step::StagingRemoved | Step::PhotoFlushed | Step::DestinationSynced | Step::CommittedRecorded
     )
 }
 
@@ -243,12 +243,8 @@ fn check_recovered_edits(lab: &Lab, photo: &Path, original: &[u8], step: Step, e
         .filter(|copy| Path::new(&copy.photo) == photo)
         .count();
     assert_eq!(of_photo, usize::from(made), "{step:?}: {shown:?}");
-    assert_eq!(
-        inventory.orphan_staging.len(),
-        usize::from(step == Step::CommittedRecorded),
-        "{step:?}: {:?}",
-        inventory.orphan_staging
-    );
+    // The staging folder goes right after the replace, or with the transaction that recovery settles.
+    assert_eq!(inventory.orphan_staging, Vec::<String>::new(), "{step:?}");
 
     if replaced_at(step) {
         // The edit is written exactly once, and the original is retained and can be restored.
@@ -4769,6 +4765,52 @@ fn a_written_photo_whose_retained_original_is_lost_is_accepted_only_on_request()
     }
 }
 
+/// After a power cut on a file system without a journal, the staging folder can still list the
+/// prepared file that the replace moved, on the clusters that the photo has now (seen on exFAT).
+/// Recovery finishes the write and leaves that folder, since its removal would free them. A copy
+/// of the photo stands for that entry here: the rule does not tell them apart, and need not.
+/// Without such an entry the staging folder goes.
+#[test]
+fn a_prepared_file_still_in_its_staging_folder_after_the_replace_stays_there() {
+    if !writes_here() {
+        return;
+    }
+    for (step, listed) in [
+        (Step::Replaced, true),
+        (Step::StagingRemoved, true),
+        (Step::Replaced, false),
+    ] {
+        let case = format!("{step:?}, listed: {listed}");
+        let (lab, photo, _) = interrupted_write(step);
+        let written = read(&photo);
+        let record = lab.engine.store().open_transactions().unwrap().remove(0);
+        let prepared = PathBuf::from(record.prepared_path.clone().unwrap());
+        assert!(!prepared.exists(), "{case}: the replace moved it");
+        if listed {
+            std::fs::create_dir_all(prepared.parent().unwrap()).unwrap();
+            std::fs::write(&prepared, &written).unwrap();
+        }
+
+        let recovered = lab.engine.recover().unwrap();
+        assert_eq!(
+            (recovered[0].decision, recovered[0].state),
+            (Some(Decision::Finalise), TxState::Committed),
+            "{case}: {}",
+            recovered[0].detail
+        );
+        assert_eq!(read(&photo), written, "{case}");
+        assert_eq!(prepared.exists(), listed, "{case}");
+        // It is a leftover, which only the explicit clean-up removes.
+        let orphans = lab.engine.inventory(photo.parent().unwrap()).unwrap().orphan_staging;
+        let expected = if listed {
+            vec![record.staging_dir.clone()]
+        } else {
+            vec![]
+        };
+        assert_eq!(orphans, expected, "{case}");
+    }
+}
+
 #[test]
 fn a_written_photo_that_has_not_the_time_of_the_write_needs_a_review() {
     if !writes_here() {
@@ -8401,6 +8443,7 @@ fn a_write_without_a_kept_copy_that_is_interrupted_after_its_replace_recovers_as
     }
     for step in [
         Step::Replaced,
+        Step::StagingRemoved,
         Step::PhotoFlushed,
         Step::DestinationSynced,
         Step::CommittedRecorded,

@@ -674,6 +674,7 @@ impl<'a> Batch<'a> {
         record.sha256 = Some(sha256.clone());
         ctx.store.save_move(record)?;
         fsops::rename_new(&staged.file, &to).map_err(|e| place_failed(&to, &e))?;
+        staged.left();
         fsops::sync_dir(to_folder);
         self.at(Step::MoveCopied)?;
         let changed = || {
@@ -738,6 +739,7 @@ impl<'a> Batch<'a> {
             let _ = std::fs::set_permissions(&staged.file, permissions);
         }
         fsops::rename_new(&staged.file, to).map_err(|e| place_failed(to, &e))?;
+        staged.left();
         fsops::sync_dir(&to_folder);
         Ok(Placed {
             path: to.to_path_buf(),
@@ -866,6 +868,16 @@ impl Staged {
         Ok(Staged {
             file: dir.join(format!("copy.{}", extension_of(to))),
         })
+    }
+
+    /// The copy has left for its place: its folder, empty now, goes at once, and is off the disk
+    /// before the folder of the copy's place is flushed. As after a replace (`commit.rs`
+    /// `remove_left_staging`): on FAT and exFAT a power cut could otherwise leave the copy's old
+    /// entry on the clusters that the photo has in its new place.
+    fn left(&self) {
+        if let Some(dir) = self.file.parent() {
+            let _ = fsops::remove_own_dir_written(dir);
+        }
     }
 }
 

@@ -383,6 +383,10 @@ pub enum RefusalCode {
     OutsideFolders,
     /// An agent or a script may not do this (SPEC.md §16). A person does it in the window.
     NotForAgents,
+    /// The system marks the drive as one to check, or does not say on FAT or exFAT: after an
+    /// interrupted write, a leftover there can lead to the clusters of a photo (SPEC.md §4.1,
+    /// §8.8). FastTagger removes none of its leftovers there until the drive was checked.
+    DriveNotChecked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

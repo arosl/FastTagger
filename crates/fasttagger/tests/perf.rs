@@ -217,13 +217,16 @@ fn part_of(step: Step) -> &'static str {
         Step::CommittingRecorded => "7 the journal's COMMITTING",
         Step::BeforeReplace => "8 the last check: the photo's identity, its whole content hash, sidecars",
         Step::Replaced => "9 the replace",
-        Step::PhotoFlushed => "10 the photo is flushed under its own name",
-        Step::DestinationSynced => "11 the photo's folder is synced",
-        Step::CommittedRecorded => "12 confirm: the files are looked at again, then the journal's COMMITTED",
-        Step::ReplacedRemovalRecorded => {
-            "13 (Windows) the staging folder is removed, and the journal says that the photo which the replace kept is removed next"
+        Step::StagingRemoved => {
+            "10 the staging folder that the prepared file left is removed (on Windows through a handle that writes through)"
         }
-        Step::ReplacedRemoved => "14 (Windows) the photo that the replace kept is removed",
+        Step::PhotoFlushed => "11 the photo is flushed under its own name",
+        Step::DestinationSynced => "12 the photo's folder is synced",
+        Step::CommittedRecorded => "13 confirm: the files are looked at again, then the journal's COMMITTED",
+        Step::ReplacedRemovalRecorded => {
+            "14 (Windows) the journal says that the photo which the replace kept is removed next"
+        }
+        Step::ReplacedRemoved => "15 (Windows) the photo that the replace kept is removed",
         _ => "other steps",
     }
 }

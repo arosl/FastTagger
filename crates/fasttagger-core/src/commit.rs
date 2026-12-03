@@ -442,6 +442,9 @@ pub enum Step {
     ReplaceCall,
     /// The prepared file is at the destination.
     Replaced,
+    /// The folder that the prepared file left is removed, and on the disk without it
+    /// ([`remove_left_staging`]).
+    StagingRemoved,
     /// The destination has been flushed, under its own name.
     PhotoFlushed,
     /// The destination and its folder have been synced.
@@ -470,7 +473,7 @@ pub enum Step {
 
 impl Step {
     /// The steps of the transaction itself, in their order.
-    pub const ALL: [Step; 12] = [
+    pub const ALL: [Step; 13] = [
         Step::Recorded,
         Step::Prepared,
         Step::PreparedFlushed,
@@ -480,6 +483,7 @@ impl Step {
         Step::CommittingRecorded,
         Step::BeforeReplace,
         Step::Replaced,
+        Step::StagingRemoved,
         Step::PhotoFlushed,
         Step::DestinationSynced,
         Step::CommittedRecorded,
@@ -1866,6 +1870,12 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     if let Err(e) = ctx.at(Step::Replaced) {
         return tx.interrupted(e);
     }
+    // The staging folder goes before anything of the photo is flushed ([`remove_left_staging`]).
+    let staging_dir = PathBuf::from(&tx.record.staging_dir);
+    let staging_gone = remove_left_staging(&staging_dir, prepared.parent());
+    if let Err(e) = ctx.at(Step::StagingRemoved) {
+        return tx.interrupted(e);
+    }
     // What the replace itself changed of the photo's attributes is set right before the flush
     // (Windows). What is different after that, the confirmation finds.
     let (reference, wanted) = reference.unwrap_or((&backup_path, photo_attributes));
@@ -1938,8 +1948,11 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     if let Err(e) = ctx.at(Step::CommittedRecorded) {
         return tx.interrupted(e);
     }
-    // The staging folder held only this transaction's files.
-    remove_staging(Path::new(&tx.record.staging_dir), prepared.parent());
+    // The staging folder held only this transaction's files: what an attempt before this one left
+    // in it goes now.
+    if !staging_gone {
+        let _ = fsops::remove_own_tree(&staging_dir);
+    }
     // The photo is committed, whatever becomes of the one that a Windows replace kept: what is not
     // removed here stays where it is, for the user's own clean-up. A folder counts as forced to the
     // disk where its file system does not sync folders (a share): there the files are what can be
@@ -1959,22 +1972,26 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     }
 }
 
-/// Removes the staging folder of a committed transaction, whose prepared file the replace took from
+/// Removes the staging folder of a transaction right after its replace took the prepared file from
 /// the folder of its attempt (`attempt`), which is empty now: where that is the staging folder
-/// itself (the first attempt), one call; where it is a folder in it, that one and then the
-/// staging folder, two calls instead of a walk through both (fewer round trips on a share). Where
-/// anything else is left in them (what an attempt before left), the walk removes it all. Best
-/// effort, as before.
-fn remove_staging(staging_dir: &Path, attempt: Option<&Path>) {
-    let emptied = match attempt {
-        Some(attempt) if attempt == staging_dir => fsops::remove_own_dir(staging_dir).is_ok(),
+/// itself (the first attempt), one call; where it is a folder in it, that one and then the staging
+/// folder, two calls instead of a walk through both (fewer round trips on a share). Returns whether
+/// the staging folder is gone. Where anything else is left in it (what an attempt before left), the
+/// walk after the commit removes the rest. Best effort.
+///
+/// The removals are on the disk when they return ([`fsops::remove_own_dir_written`]), and that is
+/// before anything of the photo is flushed. FAT and exFAT keep no journal, and Windows writes the
+/// folder that a file left late: in power cuts on exFAT the entry of the prepared file stayed on the
+/// disk for more than 20 s after the replace, on the clusters that the photo has now. A flush of
+/// that folder did not write it. With the folder removed in this way first, a power cut leaves no
+/// entry of the prepared file that leads to the photo's clusters.
+fn remove_left_staging(staging_dir: &Path, attempt: Option<&Path>) -> bool {
+    match attempt {
+        Some(attempt) if attempt == staging_dir => fsops::remove_own_dir_written(staging_dir).is_ok(),
         Some(attempt) if attempt.parent() == Some(staging_dir) => {
-            fsops::remove_own_dir(attempt).is_ok() && fsops::remove_own_dir(staging_dir).is_ok()
+            fsops::remove_own_dir_written(attempt).is_ok() && fsops::remove_own_dir_written(staging_dir).is_ok()
         }
         _ => false,
-    };
-    if !emptied {
-        let _ = fsops::remove_own_tree(staging_dir);
     }
 }
 
@@ -3094,17 +3111,36 @@ fn settle(
             if let Some(restored) = &record.restores_backup {
                 ctx.store.set_backup_state(restored, "restored")?;
             }
-            let _ = fsops::remove_own_tree(Path::new(&record.staging_dir));
+            remove_settled_staging(record, true);
         }
         Decision::BackToPending => {
             let copy = unrecorded_copy(ctx.store, record, seen.backup_valid)?;
             ctx.store.save_transaction(record, copy.as_ref(), None)?;
-            let _ = fsops::remove_own_tree(Path::new(&record.staging_dir));
+            remove_settled_staging(record, false);
         }
         _ if already_recorded => {}
         _ => ctx.store.save_transaction(record, None, None)?,
     }
     Ok(())
+}
+
+/// Removes the staging folder of a transaction that recovery settled, after its replace
+/// (`replaced`) or before it. It stays where the system says that the drive needs a check
+/// ([`fsops::leftovers_stay`]), and after a replace where the prepared file is still in it: the
+/// replace moved that file, so such an entry is one that a power cut left on a file system without
+/// a journal, on the clusters that the photo has now (seen on exFAT). To remove it would free them.
+/// What stays is a leftover for the explicit clean-up ([`clean_staging`]).
+fn remove_settled_staging(record: &TransactionRecord, replaced: bool) {
+    let still_there = |path: &String| std::fs::symlink_metadata(path).is_ok();
+    if replaced && record.prepared_path.as_ref().is_some_and(still_there) {
+        return;
+    }
+    let may_go = Path::new(&record.path)
+        .parent()
+        .is_some_and(|folder| matches!(fsops::leftovers_stay(folder), Ok(None)));
+    if may_go {
+        let _ = fsops::remove_own_tree(Path::new(&record.staging_dir));
+    }
 }
 
 /// Why the destination's attributes are not the ones the transaction had to leave there, if so.
@@ -3308,6 +3344,8 @@ fn publish_missing(ctx: &CommitContext<'_>, destination: &Path, surviving: &Path
     fsops::flush_path(&copy)?;
     free()?;
     fsops::publish_new(&copy, destination)?;
+    // The folder that the copy left goes first, as after a replace ([`remove_left_staging`]).
+    let staging_gone = fsops::remove_own_dir_written(&staging).is_ok();
     fsops::sync_dir(folder);
     let (published, _) = sha256_file(destination)?;
     if published != sha256 {
@@ -3331,7 +3369,9 @@ fn publish_missing(ctx: &CommitContext<'_>, destination: &Path, surviving: &Path
     }
     // The copy has become the photo; a companion that it had and the system did not take along
     // is the only thing that may be left.
-    let _ = fsops::remove_own_dir(&staging);
+    if !staging_gone {
+        let _ = fsops::remove_own_dir(&staging);
+    }
     Ok(())
 }
 
@@ -3654,6 +3694,10 @@ pub fn inventory(store: &Store, folder: &Path) -> Result<Inventory> {
 /// how many. A staging folder never holds the only copy of a version of a photo: a prepared
 /// file is derived from the photo and the staged edits, and it leaves the folder when it is
 /// published. Retained originals are never removed here.
+///
+/// Where the system says that the drive needs a check, or does not say on FAT or exFAT
+/// ([`fsops::leftovers_stay`]), nothing is removed: the clean-up is refused with the reason. There a
+/// leftover can lead to the clusters of a photo or to the files of another folder.
 pub fn clean_staging(store: &Store, folder: &Path) -> Result<usize> {
     let mut removed = 0;
     let removed_some = |removed| {
@@ -3661,7 +3705,15 @@ pub fn clean_staging(store: &Store, folder: &Path) -> Result<usize> {
             told_elsewhere(store, "clean_up");
         }
     };
-    for staging in inventory(store, folder)?.orphan_staging {
+    let leftovers = inventory(store, folder)?.orphan_staging;
+    if leftovers.is_empty() {
+        return Ok(0);
+    }
+    if let Some(why) = fsops::leftovers_stay(folder)? {
+        let refusal = Refusal::new(RefusalCode::DriveNotChecked, format!("Nothing was removed. {why}"));
+        return Err(Error::from(refusal).at(folder));
+    }
+    for staging in leftovers {
         let staging = Path::new(&staging);
         // A leftover of a folder check is a file among the photos, and so is an AppleDouble
         // companion in FastTagger's own folder; a staging folder is a folder. Each goes

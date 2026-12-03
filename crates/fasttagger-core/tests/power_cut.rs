@@ -25,11 +25,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-/// The steps at which the power is cut: before and after the replace, the flush of the photo, the
-/// flush of its folder, the commit in the journal and the removal of the replaced photo.
-const STEPS: [Step; 7] = [
+/// The steps at which the power is cut: before and after the replace, the removal of the staging
+/// folder, the flush of the photo, the flush of its folder, the commit in the journal and the
+/// removal of the replaced photo.
+const STEPS: [Step; 8] = [
     Step::BeforeReplace,
     Step::Replaced,
+    Step::StagingRemoved,
     Step::PhotoFlushed,
     Step::DestinationSynced,
     Step::CommittedRecorded,
@@ -48,7 +50,10 @@ const LATER: &str = "ReplacedRemovedLater";
 /// take the photo away. This is what the removal of the replaced photo rests on. (What the flush of
 /// the photo alone achieves is recorded too, and nothing rests on it.)
 fn published(step: Step) -> bool {
-    !matches!(step, Step::BeforeReplace | Step::Replaced | Step::PhotoFlushed)
+    !matches!(
+        step,
+        Step::BeforeReplace | Step::Replaced | Step::StagingRemoved | Step::PhotoFlushed
+    )
 }
 
 fn read(path: &Path) -> Vec<u8> {

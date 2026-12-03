@@ -613,6 +613,41 @@ pub fn filesystem(path: &Path) -> Result<Filesystem> {
     })
 }
 
+/// Why FastTagger leaves its own leftovers on the file system of `folder` where they are, in
+/// sentences; `None` where it may remove them (SPEC.md §4.1, §8.8).
+///
+/// FAT and exFAT keep no journal, and Windows writes their folders late and in any order. After a
+/// power cut, or a drive pulled out during a write, two kinds of entries were found in power cuts:
+/// the entry that a moved file left, on the clusters of the moved file, and a removed folder that is
+/// back, on clusters that another folder uses now. To remove such an entry frees the clusters of
+/// the other file, or removes the other folder's files. The flush of a folder did not prevent
+/// either. Windows marks such a volume as one to check, and its scan and repair gives each file
+/// clusters of its own. So FastTagger removes nothing there while the mark is set. On FAT and
+/// exFAT it also removes nothing where Windows does not say.
+#[cfg(windows)]
+pub fn leftovers_stay(folder: &Path) -> Result<Option<String>> {
+    let failed = |e: std::io::Error| Error::io("examining the file system", folder, &e);
+    let handle = open_to_ask(folder, true).map_err(failed)?;
+    Ok(match win::volume_dirty(&handle) {
+        Ok(false) => None,
+        Ok(true) => Some(
+            "Windows marks the drive as one to check, for example after an interrupted write. Have Windows scan and fix the drive (its Properties, Tools, Check), then try again."
+                .to_string(),
+        ),
+        Err(_) if matches!(win::volume(&handle).map_err(failed)?.file_system.as_str(), "FAT" | "FAT32" | "exFAT") => {
+            Some("Windows does not say whether the drive needs a check. On a drive with FAT or exFAT, FastTagger then leaves its working files there.".to_string())
+        }
+        Err(_) => None,
+    })
+}
+
+/// On macOS and Linux the system does not say whether a drive was checked after an interrupted
+/// write: nothing stays for that reason.
+#[cfg(unix)]
+pub fn leftovers_stay(_folder: &Path) -> Result<Option<String>> {
+    Ok(None)
+}
+
 /// Why a folder that FastTagger made for its own files next to the photos is open to other users
 /// (SPEC.md §14.1), as the end of a sentence; `None` when it is not. A file system without
 /// permissions takes the request for a private folder and does not keep it.
@@ -962,6 +997,46 @@ pub(crate) fn remove_own_dir(path: &Path) -> std::io::Result<()> {
     }
     remove_companion(path);
     Ok(())
+}
+
+/// Removes one of FastTagger's own empty folders, as [`remove_own_dir`], and on Windows has the
+/// removal on the disk when this returns: the folder is removed through a handle that writes
+/// through (`FILE_FLAG_WRITE_THROUGH`), which has the file system write the entry's removal at
+/// once. A folder that holds anything stays.
+///
+/// FAT and exFAT keep no journal. In power cuts on Windows, a removal that waited for Windows to
+/// write it was not on the disk 20 s later, and a flush of the folder above did not write it. A
+/// removal through such a handle was there after the cut, on exFAT and on FAT32.
+#[cfg(windows)]
+pub(crate) fn remove_own_dir_written(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    by_listed_name(path, |at| {
+        let folder = std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH)
+            .open(at)?;
+        // FastTagger's own folders are no links: whatever else is there stays.
+        let attributes = win::information(&folder)?.attributes;
+        if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
+            return Err(std::io::Error::other("this is not a folder of FastTagger's own"));
+        }
+        // A folder that is not empty refuses the mark. The folder goes when the handle is closed.
+        win::delete(&folder)
+    })?;
+    remove_companion(path);
+    Ok(())
+}
+
+/// On macOS and Linux, [`remove_own_dir`]: a removal there is not ordered against others.
+#[cfg(unix)]
+pub(crate) fn remove_own_dir_written(path: &Path) -> std::io::Result<()> {
+    remove_own_dir(path)
 }
 
 /// Removes one of FastTagger's own folders with everything in it, and its companion.
@@ -2916,7 +2991,8 @@ mod mac {
 mod win {
     use std::fs::File;
     use std::io;
-    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::ptr::{null, null_mut};
@@ -2932,13 +3008,14 @@ mod win {
     };
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_DISPOSITION_INFO, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
-        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FileDispositionInfo,
-        FindClose, FindCloseChangeNotification, FindFirstChangeNotificationW, FindFirstStreamW,
-        FindNextChangeNotification, FindNextStreamW, FindStreamInfoStandard, GetDiskFreeSpaceExW,
-        GetFileInformationByHandle, GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW,
-        SetFileAttributesW, SetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
+        FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FindClose, FindCloseChangeNotification,
+        FindFirstChangeNotificationW, FindFirstStreamW, FindNextChangeNotification, FindNextStreamW,
+        FindStreamInfoStandard, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+        GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW, SetFileAttributesW,
+        SetFileInformationByHandle, VOLUME_NAME_GUID, WIN32_FIND_STREAM_DATA,
     };
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
     /// A path as the wide-character functions take it: absolute, in the `\\?\` form that has no
@@ -3283,6 +3360,67 @@ mod win {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    /// Whether Windows marks the volume that holds the open `folder` as one to check
+    /// (`FSCTL_IS_VOLUME_DIRTY`). The volume is opened for reading by its name of the form
+    /// `\\?\Volume{…}`. That fails on a share, and where the user may not read the volume.
+    pub fn volume_dirty(folder: &File) -> io::Result<bool> {
+        // The codes of `FSCTL_IS_VOLUME_DIRTY` and of its answer `VOLUME_IS_DIRTY` (winioctl.h).
+        const FSCTL_IS_VOLUME_DIRTY: u32 = 0x0009_0078;
+        const VOLUME_IS_DIRTY: u32 = 0x1;
+        let mut path = vec![0u16; 512];
+        loop {
+            // SAFETY: the handle is open during the call, and `path` is passed with its true length.
+            let length = unsafe {
+                GetFinalPathNameByHandleW(
+                    folder.as_raw_handle(),
+                    path.as_mut_ptr(),
+                    path.len() as u32,
+                    VOLUME_NAME_GUID,
+                )
+            } as usize;
+            match length {
+                0 => return Err(io::Error::last_os_error()),
+                // Too short: the length that the path needs, its NUL counted.
+                n if n >= path.len() => path.resize(n + 1, 0),
+                n => {
+                    path.truncate(n);
+                    break;
+                }
+            }
+        }
+        // `\\?\Volume{…}\folder…`: the volume is the part up to the backslash after the prefix.
+        let prefix = r"\\?\".len();
+        let end = path
+            .iter()
+            .skip(prefix)
+            .position(|unit| *unit == u16::from(b'\\'))
+            .map_or(path.len(), |at| at + prefix);
+        let name = std::ffi::OsString::from_wide(path.get(..end).unwrap_or(&[]));
+        let volume = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(name)?;
+        let (mut flags, mut returned) = (0u32, 0u32);
+        // SAFETY: the volume's handle is open during the call; the call has no input, and `flags`
+        // is a writable buffer of the size that is passed.
+        let asked = unsafe {
+            DeviceIoControl(
+                volume.as_raw_handle(),
+                FSCTL_IS_VOLUME_DIRTY,
+                null(),
+                0,
+                (&raw mut flags).cast(),
+                size_of::<u32>() as u32,
+                &mut returned,
+                null_mut(),
+            )
+        };
+        if asked == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags & VOLUME_IS_DIRTY != 0)
     }
 
     /// A security descriptor is a structure of 32-bit fields, so its buffer is one of 32-bit words.

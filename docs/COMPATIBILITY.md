@@ -711,6 +711,10 @@ Lightroom, Photo Mechanic and Bridge were not tested.
   can undo the last write. It can also lose the record of FastTagger: the photo then shows as a
   conflict, or you must make the edit again. A disk that loses its own cache at a power cut was not
   tested.
+- On an exFAT or FAT drive, a power cut during a write can leave errors in the folders of the drive.
+  Windows then marks the drive for a check. Until Windows has scanned and fixed the drive (its
+  Properties, Tools, Check), FastTagger keeps the working files of interrupted writes there. Before
+  that repair, their removal could free the space of a photo.
 
 ### macOS
 
