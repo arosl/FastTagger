@@ -800,6 +800,15 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
   (APFS can, NTFS can't), so 1,000 JPEGs of 20 MB need at least about 20 GB.
 - They are tied to their user batch and file identity, and excluded from browsing and indexing.
 - Cleanup is explicit and can't remove evidence that an unresolved transaction needs.
+- **On a drive that the system marks as one to check, and on FAT and exFAT where the system
+  doesn't say, cleanup removes nothing and says why.** Recovery leaves the staging folders there
+  too, also those of the transactions that it settles.
+  - Reason: these file systems keep no journal. After a power cut, an entry of a moved or removed
+    file can lead to clusters that a photo uses now, and its removal would free them. The
+    system's repair gives each file clusters of its own.
+  - Windows says whether a drive is marked to be checked. macOS and Linux don't say it, so there
+    the rule holds on every FAT and exFAT drive, and the user removes the leftovers after the
+    system's check of the drive.
 
 ### 8.9 On startup
 
