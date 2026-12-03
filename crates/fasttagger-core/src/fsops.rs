@@ -642,10 +642,25 @@ pub fn leftovers_stay(folder: &Path) -> Result<Option<String>> {
 }
 
 /// On macOS and Linux the system does not say whether a drive was checked after an interrupted
-/// write: nothing stays for that reason.
+/// write. So on FAT and exFAT ([`keeps_no_journal`]) FastTagger leaves its leftovers there, as it
+/// does on Windows where Windows does not say.
+///
+/// In power cuts of a virtual machine on Linux, FAT left the entries that Windows left: a file in
+/// two folders on the same clusters, and removed files and folders back on clusters that the table
+/// of the clusters had freed. Each such removal of FastTagger's own is now forced to the disk at
+/// once, but a power cut while that is written, or a change that the system wrote in its own time
+/// first, can still leave one. Linux mounts such a volume as it is, and the system says nothing of
+/// it but in its log. On exFAT no such entry was found on Linux; there the flush of a file writes
+/// the whole volume. macOS was not measured.
 #[cfg(unix)]
-pub fn leftovers_stay(_folder: &Path) -> Result<Option<String>> {
-    Ok(None)
+pub fn leftovers_stay(folder: &Path) -> Result<Option<String>> {
+    if !keeps_no_journal(folder) {
+        return Ok(None);
+    }
+    Ok(Some(
+        "The system does not say whether the drive was checked after an interrupted write. On a drive with FAT or exFAT, FastTagger then leaves its working files there. They never hold the only copy of a photo."
+            .to_string(),
+    ))
 }
 
 /// Why a folder that FastTagger made for its own files next to the photos is open to other users
@@ -831,13 +846,102 @@ fn flush_path_by(path: &Path, flush: &dyn Fn(&File) -> std::io::Result<()>) -> R
 /// Makes a directory's entries durable, where the platform can. Best effort (SPEC.md §8.4): the
 /// result only says whether it worked.
 pub fn sync_dir(dir: &Path) -> bool {
-    open_dir_to_sync(dir).and_then(|d| d.sync_all()).is_ok()
+    open_dir_to_sync(dir).and_then(|d| flush_dir(&d)).is_ok()
+}
+
+/// Makes the entries of an open folder durable ([`open_dir_to_sync`]): its `fsync`, and on Linux on
+/// FAT the flush of the whole volume (`syncfs`).
+///
+/// On Linux 7.0 the `fsync` of a folder on FAT (vfat) wrote none of the folder's changed entries
+/// to the disk, unless the folder was the volume's top folder. Measured with power cuts of a
+/// virtual machine: after a file was created, removed or renamed in a folder below the top one and
+/// that folder was flushed, the cut left the folder as it was before. The flush wrote the FAT, so a
+/// removed file's entry stayed on clusters that the FAT had freed. A `syncfs` wrote every such
+/// change, and the volume was found clean after the cut. On exFAT the `fsync` of a folder writes
+/// the whole volume already.
+pub fn flush_dir(dir: &File) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if rustix::fs::fstatfs(dir).is_ok_and(|stat| stat.f_type as u64 & 0xffff_ffff == MSDOS_MAGIC) {
+        return rustix::fs::syncfs(dir).map_err(std::io::Error::from);
+    }
+    dir.sync_all()
+}
+
+/// The magic numbers of FAT (vfat and msdos) and exFAT in statfs(2).
+#[cfg(target_os = "linux")]
+const MSDOS_MAGIC: u64 = 0x4d44;
+#[cfg(target_os = "linux")]
+const EXFAT_MAGIC: u64 = 0x2011_bab0;
+
+/// Whether the file system of `folder` keeps no journal: FAT and exFAT, as macOS and Linux name
+/// them. A file system that cannot be asked counts as one that keeps a journal: the caller then does
+/// what it does everywhere else.
+///
+/// A change of a folder on such a file system is two or more writes to the disk that the system
+/// makes in any order: the folder's entry and the table of the clusters. A power cut between them
+/// leaves an entry on clusters that the table has freed, or a file in two folders. In power cuts of
+/// a virtual machine on Linux, FAT left such entries where FastTagger had removed or moved a file
+/// and not forced the change to the disk.
+#[cfg(unix)]
+pub(crate) fn keeps_no_journal(folder: &Path) -> bool {
+    let Ok(stat) = rustix::fs::statfs(folder) else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    return matches!(stat.f_type as u64 & 0xffff_ffff, MSDOS_MAGIC | EXFAT_MAGIC);
+    #[cfg(target_os = "macos")]
+    {
+        let name: Vec<u8> = stat
+            .f_fstypename
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
+        matches!(name.as_slice(), b"msdos" | b"exfat")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = stat;
+        false
+    }
+}
+
+/// Where the file system keeps no journal ([`keeps_no_journal`]), forces a removal of one of
+/// FastTagger's own files or folders at `path` to the disk: the folder that held it is flushed
+/// ([`flush_dir`]). So no entry on the disk leads to the clusters that the removal frees, when the
+/// file system writes the table of the clusters with the next flush of anything else. Best effort.
+#[cfg(unix)]
+fn removal_written(path: &Path) {
+    if let Some(folder) = path.parent().filter(|folder| keeps_no_journal(folder)) {
+        let _ = open_dir_to_sync(folder).and_then(|d| flush_dir(&d));
+    }
+}
+
+/// On Windows a removal is written by the system in its own time; [`remove_own_dir_written`] is
+/// the one that forces it, and [`leftovers_stay`] says where a power cut may have taken one back.
+#[cfg(windows)]
+fn removal_written(_path: &Path) {}
+
+/// The photo at `destination`, held open until the photo that takes its place is flushed, where the
+/// file system keeps no journal (Linux): a file that is open keeps its clusters after its name went
+/// to another file. Without it the replace frees the clusters of the replaced photo at once, and the
+/// system may write that to the table of the clusters before the photo's new entry. A power cut
+/// between the two leaves the photo's old entry on free clusters, which the next file written there
+/// takes (measured on FAT in a virtual machine, where only the table was flushed). `None`
+/// elsewhere, and where the photo cannot be opened.
+pub fn hold_replaced(destination: &Path) -> Option<File> {
+    #[cfg(target_os = "linux")]
+    if destination.parent().is_some_and(keeps_no_journal) {
+        return File::open(destination).ok();
+    }
+    let _ = destination;
+    None
 }
 
 /// [`sync_dir`], where a file system that does not sync folders ([`folder_sync_unsupported`]) counts
 /// as done: whether the folder is on the disk as far as its file system can force it there.
 pub fn sync_dir_where_supported(dir: &Path) -> bool {
-    match open_dir_to_sync(dir).and_then(|d| d.sync_all()) {
+    match open_dir_to_sync(dir).and_then(|d| flush_dir(&d)) {
         Ok(()) => true,
         Err(e) => folder_sync_unsupported(&e),
     }
@@ -956,19 +1060,30 @@ pub(crate) fn remove_companion(path: &Path) {
 }
 
 /// Removes one of FastTagger's own files, and its companion, also where the file itself is gone
-/// already.
+/// already. On macOS and Linux, where the file system keeps no journal, the removal is forced to
+/// the disk ([`removal_written`]).
 pub(crate) fn remove_own_file(path: &Path) -> std::io::Result<()> {
     let removed = by_listed_name(path, |at| std::fs::remove_file(at));
     if !matches!(&removed, Err(e) if e.kind() != std::io::ErrorKind::NotFound) {
         remove_companion(path);
+    }
+    if removed.is_ok() {
+        removal_written(path);
     }
     removed
 }
 
 /// Removes one of FastTagger's own folders when it is empty but for the companions of what was
 /// in it and is not there any more, and its own companion. A folder that holds anything else
-/// stays as it is, with everything in it.
+/// stays as it is, with everything in it. On macOS and Linux, where the file system keeps no
+/// journal, the removal is forced to the disk ([`removal_written`]).
 pub(crate) fn remove_own_dir(path: &Path) -> std::io::Result<()> {
+    remove_empty_own_dir(path)?;
+    removal_written(path);
+    Ok(())
+}
+
+fn remove_empty_own_dir(path: &Path) -> std::io::Result<()> {
     if let Err(e) = by_listed_name(path, |at| std::fs::remove_dir(at)) {
         let Ok(entries) = std::fs::read_dir(path) else {
             return Err(e);
@@ -1033,16 +1148,20 @@ pub(crate) fn remove_own_dir_written(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// On macOS and Linux, [`remove_own_dir`]: a removal there is not ordered against others.
+/// On macOS and Linux, [`remove_own_dir`]: where the file system keeps no journal, the removal is
+/// on the disk when it returns, as far as the flush of its folder puts it there ([`flush_dir`]).
 #[cfg(unix)]
 pub(crate) fn remove_own_dir_written(path: &Path) -> std::io::Result<()> {
     remove_own_dir(path)
 }
 
-/// Removes one of FastTagger's own folders with everything in it, and its companion.
+/// Removes one of FastTagger's own folders with everything in it, and its companion. On macOS and
+/// Linux, where the file system keeps no journal, the removal is forced to the disk
+/// ([`removal_written`]).
 pub(crate) fn remove_own_tree(path: &Path) -> std::io::Result<()> {
     remove_tree(path)?;
     remove_companion(path);
+    removal_written(path);
     Ok(())
 }
 
@@ -2332,7 +2451,8 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Removes the file at `path` if it is this revision: the same file with the same content. False
 /// when it is another one, which stays. On Windows it is held from the look at it to its removal;
-/// elsewhere the look is the last thing before the removal.
+/// elsewhere the look is the last thing before the removal, and where the file system keeps no
+/// journal the removal is forced to the disk ([`removal_written`]).
 pub fn remove_revision(path: &Path, revision: &VerifiedRevision) -> Result<bool> {
     #[cfg(windows)]
     {
@@ -2357,6 +2477,8 @@ pub fn remove_revision(path: &Path, revision: &VerifiedRevision) -> Result<bool>
             std::fs::remove_file(at)
         });
         removed.map_err(|e| Error::io("removing the file", path, &e))?;
+        // A photo that went to another disk: no entry of it is to stay on clusters that are free.
+        removal_written(path);
     }
     Ok(true)
 }
@@ -2624,7 +2746,7 @@ impl WriterLock {
     /// keeps no folder open (Windows).
     pub fn sync_folder(&self) -> Option<std::io::Result<()>> {
         #[cfg(unix)]
-        return Some(self.folder_handle.sync_all());
+        return Some(flush_dir(&self.folder_handle));
         #[cfg(not(unix))]
         None
     }

@@ -140,7 +140,11 @@ fn write() {
     }
 
     let folder = photos.clone();
+    let settle = environment("FASTTAGGER_POWER_SETTLE").is_some();
     engine.set_fault(Some(Box::new(move |at| {
+        if settle && at == Step::BeforeReplace {
+            settled(&folder);
+        }
         if at != step {
             return Ok(());
         }
@@ -176,6 +180,20 @@ fn write() {
         "NOT CUT committed=true removed_on_request={} kept={kept:?}",
         asked.removed
     );
+}
+
+/// With `FASTTAGGER_POWER_SETTLE`, everything that the write has done before the replace is forced
+/// to the disk of the photo, as the system does in its own time where a write takes long (Linux:
+/// after 30 seconds by default). The cut then finds FastTagger's own folders on the disk, also on a
+/// file system whose flush of a folder does not write them (FAT on Linux).
+fn settled(folder: &Path) {
+    #[cfg(target_os = "linux")]
+    {
+        let folder = std::fs::File::open(folder).unwrap();
+        rustix::fs::syncfs(&folder).unwrap();
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(fasttagger_core::fsops::sync_dir(folder), "the folder cannot be flushed");
 }
 
 /// What became of the photo, in the words of the record.
@@ -375,7 +393,20 @@ fn read_from_the_disk(path: &Path) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(unix)]
+/// The system's cache of the file is dropped first (it holds no change: the file is only read), so
+/// the read goes to the disk.
+#[cfg(target_os = "linux")]
+fn read_from_the_disk(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// No power is cut on a Mac (the cuts are of a Windows and a Linux virtual machine): a plain read.
+#[cfg(all(unix, not(target_os = "linux")))]
 fn read_from_the_disk(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }

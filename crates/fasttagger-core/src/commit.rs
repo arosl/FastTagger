@@ -1184,7 +1184,7 @@ fn sync_dir_in(ctx: &CommitContext<'_>, dir: &Path) -> FolderSync {
                 std::sync::Arc::clone(ctx.folders.action().held.entry(dir.to_path_buf()).or_insert(opened))
             }
         };
-        synced_in(ctx.folders, dir, || held.sync_all())
+        synced_in(ctx.folders, dir, || fsops::flush_dir(&held))
     }
     #[cfg(not(unix))]
     synced_in(ctx.folders, dir, || {
@@ -1832,6 +1832,9 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
         return tx.interrupted(e);
     }
     let moved_aside = tx.record.api_backup_path.clone().map(PathBuf::from);
+    // The photo that is replaced keeps its clusters until the new one is flushed (FAT and exFAT on
+    // Linux, [`fsops::hold_replaced`]).
+    let held = fsops::hold_replaced(photo);
     let replaced = ctx
         .at(Step::ReplaceCall)
         .and_then(|()| fsops::replace(&prepared, photo, moved_aside.as_deref()));
@@ -1881,13 +1884,14 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     let (reference, wanted) = reference.unwrap_or((&backup_path, photo_attributes));
     let settled = fsops::after_replace(reference, photo);
     let destination_synced = fsops::flush_path(photo).is_ok();
+    drop(held);
     if let Err(e) = ctx.at(Step::PhotoFlushed) {
         return tx.interrupted(e);
     }
     // Through the folder that the writer lock keeps open, where it keeps one.
     let folder_synced = synced_in(ctx.folders, folder, || {
         lock.sync_folder()
-            .unwrap_or_else(|| fsops::open_dir_to_sync(folder).and_then(|d| d.sync_all()))
+            .unwrap_or_else(|| fsops::open_dir_to_sync(folder).and_then(|d| fsops::flush_dir(&d)))
     });
     if let Err(e) = ctx.at(Step::DestinationSynced) {
         return tx.interrupted(e);
@@ -1984,7 +1988,8 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
 /// folder that a file left late: in power cuts on exFAT the entry of the prepared file stayed on the
 /// disk for more than 20 s after the replace, on the clusters that the photo has now. A flush of
 /// that folder did not write it. With the folder removed in this way first, a power cut leaves no
-/// entry of the prepared file that leads to the photo's clusters.
+/// entry of the prepared file that leads to the photo's clusters. Linux left the same entry on FAT,
+/// and there the removal is forced to the disk by a flush of the whole volume.
 fn remove_left_staging(staging_dir: &Path, attempt: Option<&Path>) -> bool {
     match attempt {
         Some(attempt) if attempt == staging_dir => fsops::remove_own_dir_written(staging_dir).is_ok(),

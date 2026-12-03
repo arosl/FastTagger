@@ -243,8 +243,22 @@ fn check_recovered_edits(lab: &Lab, photo: &Path, original: &[u8], step: Step, e
         .filter(|copy| Path::new(&copy.photo) == photo)
         .count();
     assert_eq!(of_photo, usize::from(made), "{step:?}: {shown:?}");
-    // The staging folder goes right after the replace, or with the transaction that recovery settles.
-    assert_eq!(inventory.orphan_staging, Vec::<String>::new(), "{step:?}");
+    // The staging folder goes right after the replace, or with the transaction that recovery
+    // settles. Where leftovers stay (FAT and exFAT), recovery leaves that one, and nothing else.
+    let folder = photo.parent().unwrap();
+    if leftovers_stay(folder) {
+        let staging = folder.join(".fasttagger").join("staging");
+        let left = &inventory.orphan_staging;
+        assert!(
+            left.len() <= 1
+                && left
+                    .iter()
+                    .all(|left| Path::new(left).parent() == Some(staging.as_path())),
+            "{step:?}: {left:?}"
+        );
+    } else {
+        assert_eq!(inventory.orphan_staging, Vec::<String>::new(), "{step:?}");
+    }
 
     if replaced_at(step) {
         // The edit is written exactly once, and the original is retained and can be restored.
@@ -2183,6 +2197,36 @@ fn has_no_permissions(place: &Path) -> bool {
     matches!(kind.as_str(), "exFAT" | "exfat" | "vfat")
 }
 
+/// Whether FastTagger leaves its leftovers in `folder` ([`fsops::leftovers_stay`]): on FAT and
+/// exFAT where the system does not say whether the drive was checked after an interrupted write
+/// (macOS and Linux always, Windows where it cannot be asked), and where Windows marks the drive as
+/// one to check. There recovery leaves the staging folder of a transaction that it settles, and the
+/// explicit clean-up removes nothing and is refused.
+///
+/// [`fsops::leftovers_stay`]: fasttagger_core::fsops::leftovers_stay
+fn leftovers_stay(folder: &Path) -> bool {
+    fasttagger_core::fsops::leftovers_stay(folder).unwrap().is_some()
+}
+
+/// The explicit clean-up of leftovers in `folder`: how many it removed, or `None` where they stay
+/// ([`leftovers_stay`]). Then it was refused with its own code and removed nothing.
+fn clean_up(lab: &Lab, folder: &Path) -> Option<usize> {
+    let before = lab.engine.inventory(folder).unwrap().orphan_staging;
+    match lab.engine.clean_staging(folder) {
+        Ok(removed) => {
+            assert!(before.is_empty() || !leftovers_stay(folder), "{before:?}");
+            Some(removed)
+        }
+        Err(e) => {
+            assert_eq!(e.refusal, Some(RefusalCode::DriveNotChecked), "{e}");
+            assert!(leftovers_stay(folder), "{e}");
+            let after = lab.engine.inventory(folder).unwrap().orphan_staging;
+            assert_eq!(after, before, "the refused clean-up removed nothing");
+            None
+        }
+    }
+}
+
 #[test]
 fn a_folder_that_cannot_be_written_to_refuses_the_write() {
     if !writes_here() {
@@ -3957,15 +4001,16 @@ fn a_folder_check_that_is_killed_leaves_files_that_the_clean_up_removes() {
         std::fs::write(&similar, b"mine").unwrap();
         let left = lab.engine.inventory(&lab.photos()).unwrap().orphan_staging;
         assert!(left.len() >= 2, "{check:?}: {left:?}");
-        assert_eq!(
-            lab.engine.clean_staging(&lab.photos()).unwrap(),
-            left.len(),
-            "{check:?}"
-        );
-        assert!(lab.engine.inventory(&lab.photos()).unwrap().orphan_staging.is_empty());
+        let removed = clean_up(&lab, &lab.photos());
+        if let Some(removed) = removed {
+            assert_eq!(removed, left.len(), "{check:?}");
+            assert!(lab.engine.inventory(&lab.photos()).unwrap().orphan_staging.is_empty());
+        }
         assert_eq!(read(&similar), b"mine", "{check:?}");
         std::fs::remove_file(&similar).unwrap();
-        assert_eq!(names(&lab.photos()), [".fasttagger", &named("a.jpg")], "{check:?}");
+        if removed.is_some() {
+            assert_eq!(names(&lab.photos()), [".fasttagger", &named("a.jpg")], "{check:?}");
+        }
         assert!(is_committed(&write_one(&lab)), "{check:?}");
     }
 }
@@ -4182,9 +4227,11 @@ fn apple_double_companions_are_no_photos_and_fasttagger_leaves_none_of_its_own()
         staging.join(check('b')),
     ];
     assert_eq!(left, leftovers.map(|path| path.to_string_lossy().into_owned()));
-    assert_eq!(lab.engine.clean_staging(&photos).unwrap(), 3);
-    assert!(listed_in(&staging).is_empty(), "{:?}", every_name(&staging));
-    assert_eq!(listed_in(&photos), expected(true));
+    if let Some(removed) = clean_up(&lab, &photos) {
+        assert_eq!(removed, 3);
+        assert!(listed_in(&staging).is_empty(), "{:?}", every_name(&staging));
+        assert_eq!(listed_in(&photos), expected(true));
+    }
     for companion in made_here {
         assert_eq!(read(companion), b"the attributes of another computer's photo");
     }
@@ -4488,6 +4535,51 @@ fn interrupted_write(step: Step) -> (Lab, PathBuf, Vec<u8>) {
     lab.engine.set_fault(Some(stop_at(step)));
     assert!(is_interrupted(&write_one(&lab)));
     (lab.restart(), photo, original)
+}
+
+/// SPEC.md §4.1, §8.8, §8.9: on FAT and exFAT, where the system does not say whether the drive was
+/// checked after an interrupted write, recovery leaves the staging folder of the transaction that it
+/// settles, and the explicit clean-up removes nothing and is refused (macOS and Linux). After a power
+/// cut such a leftover can lead to the clusters of a photo, or to another folder's files: in power
+/// cuts on Linux, FAT left both kinds of entries. Elsewhere the clean-up removes it.
+#[test]
+fn leftovers_stay_on_fat_and_exfat_where_the_system_does_not_say_whether_the_drive_was_checked() {
+    if !writes_here() {
+        return;
+    }
+    let (lab, photo, original) = interrupted_write(Step::BeforeReplace);
+    let folder = photo.parent().unwrap().to_path_buf();
+    let kind = fasttagger_core::fsops::filesystem(&folder).unwrap().kind;
+    let stays = leftovers_stay(&folder);
+    if cfg!(unix) {
+        assert_eq!(stays, matches!(kind.as_str(), "vfat" | "exfat" | "msdos"), "{kind}");
+    }
+    let recovered = lab.engine.recover().unwrap();
+    assert_eq!(recovered.len(), 1, "{recovered:?}");
+    assert_eq!(read(&photo), original);
+    let left = lab.engine.inventory(&folder).unwrap().orphan_staging;
+    assert_eq!(left.len(), usize::from(stays), "{kind}: {left:?}");
+    // A leftover that the test makes: the refusal does not depend on what recovery left.
+    let staging = folder.join(".fasttagger").join("staging").join("e".repeat(32));
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("prepared.jpg"), &original).unwrap();
+    match clean_up(&lab, &folder) {
+        Some(removed) => {
+            assert!(!stays, "{kind}");
+            assert_eq!(removed, 1, "{kind}");
+            assert!(!staging.exists());
+        }
+        None => assert!(staging.join("prepared.jpg").is_file(), "{kind}"),
+    }
+    assert_eq!(read(&photo), original);
+    common::report(&format!(
+        "RECOVERY RUN: leftovers on {kind} {}",
+        if stays {
+            "stay, and the clean-up is refused"
+        } else {
+            "are removed by the clean-up"
+        }
+    ));
 }
 
 #[test]
@@ -4802,7 +4894,8 @@ fn a_prepared_file_still_in_its_staging_folder_after_the_replace_stays_there() {
         assert_eq!(prepared.exists(), listed, "{case}");
         // It is a leftover, which only the explicit clean-up removes.
         let orphans = lab.engine.inventory(photo.parent().unwrap()).unwrap().orphan_staging;
-        let expected = if listed {
+        // Where leftovers stay (FAT and exFAT), recovery leaves the staging folder in any case.
+        let expected = if listed || leftovers_stay(photo.parent().unwrap()) {
             vec![record.staging_dir.clone()]
         } else {
             vec![]
@@ -4919,8 +5012,13 @@ fn a_photo_that_is_neither_version_after_a_crash_is_a_conflict_and_everything_is
             1,
             "{step:?}"
         );
-        assert_eq!(lab.engine.clean_staging(&lab.photos()).unwrap(), 1, "{step:?}");
-        assert!(!Path::new(&prepared).exists(), "{step:?}");
+        match clean_up(&lab, &lab.photos()) {
+            Some(removed) => {
+                assert_eq!(removed, 1, "{step:?}");
+                assert!(!Path::new(&prepared).exists(), "{step:?}");
+            }
+            None => assert!(Path::new(&prepared).is_file(), "{step:?}"),
+        }
         assert_eq!(read(Path::new(&kept)), original, "{step:?}");
         let shown = retained(&lab);
         assert_eq!(shown.unrecorded, [], "{step:?}");
