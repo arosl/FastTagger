@@ -57,7 +57,7 @@
 
 use fasttagger::worker::{Cmd, Evt, Stager, Worker, WorkerConfig};
 use fasttagger_core::commit::{FileOutcome, Step};
-use fasttagger_core::engine::{Engine, PHOTOS_IN_FLIGHT, StageRequest};
+use fasttagger_core::engine::{Engine, PHOTOS_IN_FLIGHT, Settings, StageRequest};
 use fasttagger_core::synth;
 use fasttagger_core::thumbs::{self, DiskBudget, Thumb, ThumbKey, ThumbnailService};
 use std::collections::{BTreeMap, HashMap};
@@ -330,6 +330,17 @@ fn is_committed(outcome: &FileOutcome) -> bool {
 /// Writes a batch of `count` new photos and restores it, with the time of every step, and where
 /// the calls on the file system are traced ([`CallTrace`]), with a mark of each step and batch.
 fn write_batch(engine: &mut Engine, root: &Path, count: usize, trace: Option<&Arc<CallTrace>>) -> serde_json::Value {
+    // The writes keep their copies, which the restore puts back (SPEC.md §8.8): the measured steps are
+    // those of the budget, which was set with the copies kept.
+    if !engine.settings().keep_originals {
+        let settings = Settings {
+            keep_originals: true,
+            ..engine.settings().clone()
+        };
+        engine
+            .save_configuration(engine.fields().to_vec(), settings, "user")
+            .expect("the copies are kept");
+    }
     let folder = root.join(format!("batch-{count}"));
     let (files, bytes) = photos(&folder, count, true);
     let staging = Instant::now();

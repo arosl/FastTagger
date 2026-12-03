@@ -649,6 +649,19 @@ pub fn engine(data_dir: &Path) -> Engine {
     .expect("the engine opens")
 }
 
+/// Saves "Keep a copy of each original after a write" as on (SPEC.md §8.8), for a test that examines
+/// the copies of the writes of this engine.
+pub fn keep_copies(engine: &mut Engine) {
+    let fields = engine.fields().to_vec();
+    let settings = fasttagger_core::engine::Settings {
+        keep_originals: true,
+        ..engine.settings().clone()
+    };
+    engine
+        .save_configuration(fields, settings, "user")
+        .expect("the copies of the originals are kept");
+}
+
 #[path = "../oracle/mod.rs"]
 pub mod oracle;
 
@@ -939,12 +952,28 @@ pub struct Lab {
 }
 
 impl Lab {
+    /// A lab whose writes keep their copies of the originals, which most suites examine: the setting
+    /// "Keep a copy of each original after a write" is saved as on (SPEC.md §8.8). [`Lab::installed`]
+    /// has the settings of a new installation, where it is off.
     pub fn new() -> Lab {
         Lab::with_backend(backend())
     }
 
-    /// A lab on this backend, whichever the program's own is.
+    /// A lab with the settings of a new installation: nothing saved.
+    pub fn installed() -> Lab {
+        Lab::installed_with(backend())
+    }
+
+    /// A lab on this backend, whichever the program's own is, whose writes keep their copies of the
+    /// originals, as [`Lab::new`].
     pub fn with_backend(backend: Box<dyn MetadataBackend>) -> Lab {
+        let mut lab = Lab::installed_with(backend);
+        keep_copies(&mut lab.engine);
+        lab
+    }
+
+    /// A lab on this backend with the settings of a new installation.
+    pub fn installed_with(backend: Box<dyn MetadataBackend>) -> Lab {
         let dir = LabDir::new();
         std::fs::create_dir(dir.photos()).expect("the photo folder");
         if std::env::var_os("FASTTAGGER_TEST_PHOTOS_MARKED").is_some_and(|marked| !marked.is_empty()) {

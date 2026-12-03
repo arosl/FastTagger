@@ -774,7 +774,7 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
   never inside the disposable cache. **If a verified backup can't be created, the write is
   blocked.**
 - **A setting decides whether a committed write keeps its copy** ("Keep a copy of each original
-  after a write"; **on by default**). With it on, nothing removes a retained original automatically.
+  after a write"; **off by default**). With it on, nothing removes a retained original automatically.
   With it off, the copy of a committed write is removed once the commit is durable: the journal
   says `COMMITTED`, the photo was verified, and the photo and its folder were forced to the disk
   (the folder as far as its file system can do it, §9.4). The record of the removal is forced to
@@ -788,6 +788,13 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
   - Reason: the copies take as much space as the photos written, and a user who doesn't want them
     would otherwise remove each batch by hand. The safety of the write doesn't depend on keeping
     them after the commit.
+  - Reason for the default: each write is verified before the replace (§9.4), and its copy exists
+    for as long as an atomic, recoverable update needs it. A copy kept after the commit serves to
+    check the writes; it is a debugging aid, not a part of the write's safety.
+  - Settings saved by a version whose default was on hold the setting as on, whether the user chose
+    it or not. They are read as off, until the settings are saved again; from then on the saved
+    value is the user's. The same holds for the settings file of portable use (§15). Copies that
+    such a version kept stay until the user removes them in Retained Originals.
   - Other retention policies are later work.
 - **FastTagger's own folder next to the photos goes when nothing is left in it**, with its staging
   folder and its folders of retained originals: at the end of a write, and when the user removes

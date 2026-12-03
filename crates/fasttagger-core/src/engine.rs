@@ -132,7 +132,13 @@ fn read_configuration(store: &Store) -> Result<(Vec<FieldDefinition>, Settings, 
         None => plan::default_fields(),
     };
     let settings = match saved_settings {
-        Some(value) => serde_json::from_value(value).map_err(|e| unreadable("settings", e))?,
+        Some(value) => {
+            let chosen = value.get(KEEP_ORIGINALS_CHOSEN).is_some();
+            let mut settings: Settings = serde_json::from_value(value).map_err(|e| unreadable("settings", e))?;
+            // Saved with the old default (SPEC.md §8.8): off, until the settings are saved again.
+            settings.keep_originals &= chosen;
+            settings
+        }
         None => Settings::default(),
     };
     Ok((fields, settings, revision))
@@ -167,10 +173,11 @@ pub struct Settings {
     /// Slideshow").
     #[serde(default)]
     pub slideshow: SlideshowSettings,
-    /// A write keeps its copy of each original that it replaced (SPEC.md §8.8). Off: the copy of a
-    /// committed write is removed once the new photo is on the disk. Every write makes and verifies
-    /// its copy all the same.
-    #[serde(default = "yes")]
+    /// A write keeps its copy of each original that it replaced (SPEC.md §8.8), off by default. Off:
+    /// the copy of a committed write is removed once the new photo is on the disk. Every write makes
+    /// and verifies its copy all the same. Saved settings without [`KEEP_ORIGINALS_CHOSEN`] are of a
+    /// version with the old default, and read as off.
+    #[serde(default)]
     pub keep_originals: bool,
 }
 
@@ -247,8 +254,27 @@ impl Default for Settings {
             chooser: keywords::Options::default(),
             repositories: Vec::new(),
             slideshow: SlideshowSettings::default(),
-            keep_originals: true,
+            keep_originals: false,
         }
+    }
+}
+
+/// The key that the saved settings hold next to their own values since "Keep a copy of each original
+/// after a write" is off by default (SPEC.md §8.8). Saved settings without it are of an earlier version,
+/// which saved the setting with its old default, on, whether the user chose it or not: they read as
+/// off. Every save writes the key, so a user who turns the setting on again keeps it on.
+pub const KEEP_ORIGINALS_CHOSEN: &str = "keep_originals_chosen";
+
+/// The settings as the store keeps them: their values, and [`KEEP_ORIGINALS_CHOSEN`].
+fn saved_settings(settings: &Settings) -> Result<serde_json::Value> {
+    let mut value =
+        serde_json::to_value(settings).map_err(|e| Error::internal(format!("the settings cannot be saved: {e}")))?;
+    match value.as_object_mut() {
+        Some(object) => {
+            object.insert(KEEP_ORIGINALS_CHOSEN.to_string(), serde_json::Value::Bool(true));
+            Ok(value)
+        }
+        None => Err(Error::internal("the settings cannot be saved: they are no object")),
     }
 }
 
@@ -937,7 +963,7 @@ impl Engine {
         };
         let revision = ConfigurationRevision {
             fields: Some(as_json("fields", serde_json::to_value(&fields))?),
-            settings: Some(as_json("settings", serde_json::to_value(&settings))?),
+            settings: Some(saved_settings(&settings)?),
         };
         // The file next to the program first: what it cannot hold is not saved anywhere.
         self.write_settings_file(&fields, &settings)?;
@@ -982,7 +1008,7 @@ impl Engine {
             values.push(("fields", value));
         }
         if settings != self.settings {
-            let value = as_json("settings", serde_json::to_value(&settings))?;
+            let value = saved_settings(&settings)?;
             revision.settings = Some(value.clone());
             values.push(("settings", value));
         }

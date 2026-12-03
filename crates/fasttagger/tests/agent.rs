@@ -44,12 +44,25 @@ fn put_photo(folder: &Path, name: &str, keywords: &[&str]) -> PathBuf {
 }
 
 impl Place {
+    /// A place whose writes keep their copies of the originals, which these tests restore and try to
+    /// remove: a person turned "Keep a copy of each original after a write" on (SPEC.md §8.8), as an agent
+    /// may not turn it off.
     fn new() -> Place {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["photos", "private"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
         }
-        Place { dir }
+        let place = Place { dir };
+        let mut person = place.window();
+        assert!(!person.settings().keep_originals, "off in a new installation");
+        let keeping = Settings {
+            keep_originals: true,
+            ..person.settings().clone()
+        };
+        person
+            .save_configuration(person.fields().to_vec(), keeping, "user")
+            .unwrap();
+        place
     }
 
     fn photos(&self) -> PathBuf {

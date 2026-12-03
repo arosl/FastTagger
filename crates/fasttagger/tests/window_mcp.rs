@@ -8,6 +8,7 @@
 //! `FASTTAGGER_UI_TEST_BIN` names the application where it is not at the place it was built
 //! (tools/wintest.sh). `FASTTAGGER_SCREENSHOT_DIR` keeps the screenshots; git ignores them.
 
+use fasttagger_core::engine::{Engine, Settings};
 use fasttagger_core::fsops::sha256_file;
 use fasttagger_core::synth;
 use serde_json::{Value, json};
@@ -26,6 +27,20 @@ const SLOW_ANSWERS: &str = "FASTTAGGER_UI_TEST_SLOW_ANSWERS_MS";
 
 fn program() -> PathBuf {
     std::env::var_os("FASTTAGGER_UI_TEST_BIN").map_or_else(|| env!("CARGO_BIN_EXE_fasttagger").into(), PathBuf::from)
+}
+
+/// Saves "Keep a copy of each original after a write" as on in this data folder, where it is off
+/// (SPEC.md §8.8): these tests restore what they write.
+fn keep_copies(data_dir: &Path) {
+    let mut engine = Engine::open(data_dir).expect("the data folder opens");
+    if !engine.settings().keep_originals {
+        let settings = Settings {
+            keep_originals: true,
+            ..engine.settings().clone()
+        };
+        let fields = engine.fields().to_vec();
+        engine.save_configuration(fields, settings, "user").unwrap();
+    }
 }
 
 /// Waits until `get` gives something, or fails.
@@ -94,6 +109,10 @@ impl Window {
     }
 
     fn start_with(root: &Path, data_dir: &Path, folder: &Path, headless: bool, late_ms: Option<u32>) -> Window {
+        // A data folder outside the root must be new: there the test ticks the setting in the window.
+        if data_dir.starts_with(root) {
+            keep_copies(data_dir);
+        }
         for _ in 0..5 {
             let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let mut command = Command::new(program());
@@ -1126,6 +1145,15 @@ fn an_agent_writes_keywords_a_caption_and_a_title_on_five_photos_and_restores_th
         .map(|p| p.file_name().unwrap().to_str().unwrap())
         .collect();
     let window = Window::open(place.path(), &state, &folder);
+    // The writes keep their copies, which the restore below puts back: a person ticks the setting, off in a
+    // new installation (SPEC.md §8.8).
+    window.click_at("Menu", "Button");
+    window.click_at("Settings…", "Button");
+    window.click_at("Writing", "Button");
+    window.click_at(fasttagger::settings_page::KEEP_ORIGINALS, "CheckBox");
+    window.click_at("Save", "Button");
+    window.there("Saved. Changes that are already pending stay as they are.", "Label");
+    window.click_at("Back to the photos", "Button");
     window.click(&window.there(names[0], "ListBoxOption"));
     // The caption of a new installation has lines.
     window.enabled("Caption", "MultilineTextInput");

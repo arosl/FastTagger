@@ -180,7 +180,7 @@ fn settings_change_fields_keyword_lists_and_abbreviations_only_when_they_are_sav
         {
             let saved = Engine::open(data.path()).unwrap();
             assert_eq!(saved.fields().len(), FIELDS);
-            assert_eq!(*saved.settings(), Settings::default());
+            assert_eq!(*saved.settings(), kept_defaults());
         }
         window.click("Save");
         window.until_saved();
@@ -213,7 +213,7 @@ fn settings_change_fields_keyword_lists_and_abbreviations_only_when_they_are_sav
                     parents: true,
                     ..Options::default()
                 },
-                ..Settings::default()
+                ..kept_defaults()
             };
             assert_eq!(*saved.settings(), settings);
         }
@@ -451,7 +451,7 @@ fn settings_that_were_not_saved_stay_on_the_way_through_other_pages_until_they_a
         assert!(window.ticked(&format!("Use {}", list.display())));
         window.click("Fields");
         assert_eq!(window.box_holds("Label of field 1"), "Title 2");
-        assert_eq!(*Engine::open(data.path()).unwrap().settings(), Settings::default());
+        assert_eq!(*Engine::open(data.path()).unwrap().settings(), kept_defaults());
         // Dropped, by the button that says so.
         window.click("Back without saving");
         assert_eq!(window.app().page(), Page::Browse);
@@ -534,39 +534,22 @@ fn settings_that_cannot_be_read_or_saved_now_say_why_and_can_be_tried_again() {
     });
 }
 
-/// "Keep a copy of each original after a write" (SPEC.md §8.8): ticked in a new installation, on a tab of
-/// its own, saved, and read back after a restart. Without it a write keeps no copy of the photo that it
-/// replaced, and "Restore last write" says so.
+/// "Keep a copy of each original after a write" (SPEC.md §8.8): not ticked in a new installation, so a
+/// write keeps no copy of the photo that it replaced, and "Restore last write" says so. Ticked on its tab
+/// and saved, the next write keeps its copy, and the box stays ticked after a restart.
 #[test]
 fn keeping_a_copy_of_each_original_is_shown_saved_and_read_back() {
     let keep = fasttagger::settings_page::KEEP_ORIGINALS;
     let data = tempfile::tempdir().unwrap();
     let (photos, photo) = tagged_folder();
-    let mut window = start(data.path());
+    let originals = photos.path().join(".fasttagger").join("originals");
+    let mut window = start_config(installed_config(data.path(), no_folder(), no_file(), None));
     window.open(photos.path());
-    window.open_settings();
-    window.click("Writing");
-    assert!(window.ticked(keep), "on in a new installation");
-    assert!(window.draft().keep_originals);
-    assert!(!window.enabled("Save"));
-    window.tick(keep);
-    assert!(!window.ticked(keep));
-    assert!(window.enabled("Save"));
-    window.all_are_named("the writing settings");
-    assert!(
-        Engine::open(data.path()).unwrap().settings().keep_originals,
-        "nothing is saved yet"
-    );
-    window.click("Save");
-    window.until_saved();
-    assert!(!Engine::open(data.path()).unwrap().settings().keep_originals);
-    window.click("Back to the photos");
 
     // A write keeps no copy, and the menu says why there is nothing to restore.
     stage_elsewhere(&Engine::open(data.path()).unwrap(), &photo, "+++glacier");
     window.until("it is pending", |app| app.pending_count() == 1);
     assert_eq!(window.write(), "1 photo written.");
-    let originals = photos.path().join(".fasttagger").join("originals");
     let copies = std::fs::read_dir(&originals).map_or(0, Iterator::count);
     assert_eq!(copies, 0, "{}", originals.display());
     window.select("IMG_00001.jpg");
@@ -575,13 +558,42 @@ fn keeping_a_copy_of_each_original_is_shown_saved_and_read_back() {
     window.click("Menu");
     assert!(!window.enabled("Restore last write (no copy kept)"));
     window.key(Key::Escape);
+
+    window.open_settings();
+    window.click("Writing");
+    assert!(!window.ticked(keep), "off in a new installation");
+    assert!(!window.draft().keep_originals);
+    assert!(!window.enabled("Save"));
+    window.tick(keep);
+    assert!(window.ticked(keep));
+    assert!(window.enabled("Save"));
+    window.all_are_named("the writing settings");
+    assert!(
+        !Engine::open(data.path()).unwrap().settings().keep_originals,
+        "nothing is saved yet"
+    );
+    window.click("Save");
+    window.until_saved();
+    assert!(Engine::open(data.path()).unwrap().settings().keep_originals);
+    window.click("Back to the photos");
+
+    // The next write keeps its copy, which restores the photo.
+    stage_elsewhere(&Engine::open(data.path()).unwrap(), &photo, "+++moraine");
+    window.until("it is pending", |app| app.pending_count() == 1);
+    assert_eq!(window.write(), "1 photo written.");
+    let copies = std::fs::read_dir(&originals).map_or(0, Iterator::count);
+    assert_eq!(copies, 1, "{}", originals.display());
+    window.select("IMG_00002.jpg");
+    window.select("IMG_00001.jpg");
+    window.until("the panel is read", App::can_restore_last);
+    assert!(!window.app().no_copy_kept());
     drop(window);
 
-    // The same after a restart.
+    // Still ticked after a restart.
     let mut window = start(data.path());
     window.open(photos.path());
     window.open_settings();
     window.click("Writing");
-    assert!(!window.ticked(keep));
-    assert!(!window.draft().keep_originals);
+    assert!(window.ticked(keep));
+    assert!(window.draft().keep_originals);
 }

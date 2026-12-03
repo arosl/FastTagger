@@ -294,7 +294,7 @@ fn the_menu_keeps_the_settings_next_to_the_program_and_a_file_that_cannot_be_use
     let engine = Engine::open(home.path()).unwrap();
     let (fields, settings) = portable::read(&engine, &stick.file()).unwrap();
     assert_eq!(fields.len(), default_fields().len());
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, kept_defaults());
     drop(window);
 
     // A file that cannot be used is said at the start, and Save does not write into it.

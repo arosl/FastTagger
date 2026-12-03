@@ -260,7 +260,43 @@ fn start_with(
     start_config(config(data, pick_folder, pick_file, initial_folder))
 }
 
+/// The window of a data folder whose writes keep their copies of the originals, which most of these tests
+/// examine: "Keep a copy of each original after a write" is saved as on where it is off (SPEC.md §8.8).
+/// [`installed_config`] leaves the data folder as it is, a new one as a new installation has it.
 fn config(data: &Path, pick_folder: FolderPicker, pick_file: FilePicker, initial_folder: Option<PathBuf>) -> AppConfig {
+    // A data folder that a test made unusable stays as it is.
+    if let Ok(mut engine) = Engine::open(data) {
+        keep_copies(&mut engine);
+    }
+    installed_config(data, pick_folder, pick_file, initial_folder)
+}
+
+/// Saves "Keep a copy of each original after a write" as on, where it is off (SPEC.md §8.8).
+fn keep_copies(engine: &mut Engine) {
+    if !engine.settings().keep_originals {
+        let settings = Settings {
+            keep_originals: true,
+            ..engine.settings().clone()
+        };
+        let fields = engine.fields().to_vec();
+        engine.save_configuration(fields, settings, "user").unwrap();
+    }
+}
+
+/// The settings that [`config`] gives a new data folder.
+fn kept_defaults() -> Settings {
+    Settings {
+        keep_originals: true,
+        ..Settings::default()
+    }
+}
+
+fn installed_config(
+    data: &Path,
+    pick_folder: FolderPicker,
+    pick_file: FilePicker,
+    initial_folder: Option<PathBuf>,
+) -> AppConfig {
     AppConfig {
         worker: WorkerConfig {
             data_dir: data.to_path_buf(),

@@ -53,6 +53,7 @@ fn retained_originals_are_shown_by_folder_and_batch_and_are_removed_only_after_a
         // interrupted at the third, which another program saved afterwards.
         {
             let mut engine = Engine::open(data.path()).unwrap();
+            keep_copies(&mut engine);
             for files in [&[&other_first][..], &[&first, &second][..]] {
                 for file in files {
                     stage_elsewhere(&engine, file, "+++glacier");

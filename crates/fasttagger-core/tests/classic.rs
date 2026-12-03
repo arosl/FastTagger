@@ -1339,7 +1339,7 @@ fn the_keywords_of_a_photo_are_those_of_its_keyword_fields() {
 #[test]
 fn an_import_activates_only_what_was_chosen_and_keeps_the_rest_as_a_report() {
     use fasttagger_core::import::{self, ImportChoice};
-    let mut lab = Lab::new();
+    let mut lab = Lab::installed();
     let fpt = lab.dir.path().join("fpt");
     std::fs::create_dir(&fpt).unwrap();
     let list = fpt.join("places.txt");
@@ -2561,7 +2561,7 @@ fn fields_and_settings_that_another_engine_saved_are_read_again() {
 
 #[test]
 fn saving_what_was_read_before_another_engine_saved_is_refused() {
-    let mut lab = Lab::new();
+    let mut lab = Lab::installed();
     let mut other = another_engine(&lab);
     let read_before = lab.engine.configuration_revision().clone();
     let mine = Settings {

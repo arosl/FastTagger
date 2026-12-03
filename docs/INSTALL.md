@@ -17,11 +17,23 @@ brew install --cask fasttagger
 
 The cask puts **FastTagger.app** in /Applications. Spotlight, Launchpad and the Dock find it there.
 
-| To | Command |
-|---|---|
-| Update | `brew upgrade --cask fasttagger` |
-| Remove | `brew uninstall --cask fasttagger` |
-| Remove, with the data folder and the settings | `brew uninstall --zap --cask fasttagger` |
+To update, then quit FastTagger and start it again:
+
+```sh
+brew update && brew upgrade --cask fasttagger
+```
+
+To remove:
+
+```sh
+brew uninstall --cask fasttagger
+```
+
+To remove, with the data folder and the settings:
+
+```sh
+brew uninstall --zap --cask fasttagger
+```
 
 You can also download `FastTagger-<version>-macos.zip` from the release, unpack it, and move
 FastTagger.app to /Applications.
@@ -45,8 +57,17 @@ scoop bucket add fasttagger https://github.com/arosl/FastTagger
 scoop install fasttagger
 ```
 
-Scoop adds FastTagger to the Start menu (Scoop Apps). Use `scoop update fasttagger` to update it.
-Use `scoop uninstall fasttagger` to remove it.
+Scoop adds FastTagger to the Start menu (Scoop Apps). To update:
+
+```powershell
+scoop update fasttagger
+```
+
+To remove:
+
+```powershell
+scoop uninstall fasttagger
+```
 
 If Scoop says `Can't shim 'fasttagger.exe': File doesn't exist`, your Windows does not follow the
 folder links of Scoop. Type `scoop config no_junction true`, then install again.
@@ -57,8 +78,19 @@ Or install it with winget, when the package is in the winget community repositor
 winget install arosl.FastTagger
 ```
 
-Use `winget upgrade arosl.FastTagger` to update it. Use `winget uninstall arosl.FastTagger` to
-remove it. winget installs the command `fasttagger`. It adds no Start menu entry.
+To update:
+
+```powershell
+winget upgrade arosl.FastTagger
+```
+
+To remove:
+
+```powershell
+winget uninstall arosl.FastTagger
+```
+
+winget installs the command `fasttagger`. It adds no Start menu entry.
 
 Or download `fasttagger-<version>-windows-x64.zip` from the release. Unpack it and start
 `fasttagger.exe`.

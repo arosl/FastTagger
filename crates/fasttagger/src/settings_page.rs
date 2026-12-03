@@ -877,10 +877,12 @@ impl SettingsPage {
     fn writing(&mut self, ui: &mut Ui) {
         about(
             ui,
-            "Before a write replaces a photo, FastTagger makes a copy of the photo and checks it. When the box is \
-             ticked, the copy is kept under Retained Originals, and \"Restore last write\" and \"Restore batch\" use \
-             it. When the box is not ticked, the copy is removed after the write is complete. A write that is not \
-             complete always keeps its copy. Copies that are kept stay until you remove them in Retained Originals.",
+            "Before a write replaces a photo, FastTagger makes a copy of the photo and checks it. FastTagger \
+             reads each new photo again and checks it before the replace. When the write is complete, \
+             FastTagger removes the copy. A write that is not complete always keeps its copy. Tick the box to \
+             keep each copy after a complete write, for example to check the writes. Then the copies are under \
+             Retained Originals, and \"Restore last write\" and \"Restore batch\" use them. Copies that are kept \
+             stay until you remove them in Retained Originals.",
         );
         let Some(draft) = &mut self.draft else { return };
         if ui.checkbox(&mut draft.keep_originals, KEEP_ORIGINALS).changed() {

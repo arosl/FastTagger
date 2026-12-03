@@ -8,7 +8,7 @@
 
 use fasttagger::worker::{Cmd, Evt, Stager, Worker, WorkerConfig};
 use fasttagger_core::commit::FileOutcome;
-use fasttagger_core::engine::{Engine, PHOTOS_IN_FLIGHT, StageRequest};
+use fasttagger_core::engine::{Engine, PHOTOS_IN_FLIGHT, Settings, StageRequest};
 use fasttagger_core::model::EditAction;
 use fasttagger_core::plan::Turn;
 use fasttagger_core::sort::{Arrangement, Level, SortBy};
@@ -123,7 +123,15 @@ fn a_write_ends_with_every_photo_written_while_the_window_browses_the_whole_time
         }
     };
     {
-        let engine = Engine::open(data.path()).unwrap();
+        // The writes keep their copies, whose records say that each photo is committed (SPEC.md §8.8).
+        let mut engine = Engine::open(data.path()).unwrap();
+        let settings = Settings {
+            keep_originals: true,
+            ..engine.settings().clone()
+        };
+        engine
+            .save_configuration(engine.fields().to_vec(), settings, "user")
+            .unwrap();
         let request = StageRequest {
             files: photos.clone(),
             field_id: "keywords".to_string(),

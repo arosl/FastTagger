@@ -17,7 +17,7 @@ use common::{
 use fasttagger_core::commit::{
     self, Decision, FileOutcome, FolderCheck, Publishing, Resolution, Retained, RetainedCopy, Step,
 };
-use fasttagger_core::engine::{Fault, PHOTOS_IN_FLIGHT, RemovalReport, Settings, StageRequest};
+use fasttagger_core::engine::{Fault, KEEP_ORIGINALS_CHOSEN, PHOTOS_IN_FLIGHT, RemovalReport, Settings, StageRequest};
 use fasttagger_core::model::{ConflictCode, RefusalCode};
 use fasttagger_core::plan::PlanState;
 use fasttagger_core::store::TxState;
@@ -38,7 +38,11 @@ struct Scene {
 }
 
 fn scene() -> Scene {
-    let lab = Lab::new();
+    scene_in(Lab::new())
+}
+
+/// The scene in this lab.
+fn scene_in(lab: Lab) -> Scene {
     let photo = lab.photo("a.jpg", vec![xmp(&["old"]), iptc(&["old"])]);
     set_modified(&photo, long_ago());
     let original = read(&photo);
@@ -1771,7 +1775,8 @@ fn a_second_writer_without_the_lock(way: usize) {
         photo,
         original,
     } = scene();
-    let theirs = common::engine(&lab.dir.path().join("their-data"));
+    let mut theirs = common::engine(&lab.dir.path().join("their-data"));
+    common::keep_copies(&mut theirs);
     lab.stage(&photo, "+++mine");
     let staged = theirs
         .stage(&StageRequest {
@@ -8399,10 +8404,10 @@ fn backup_of_outcome(lab: &Lab, outcome: &FileOutcome) -> fasttagger_core::store
         .expect("the copy has its record")
 }
 
-/// A new installation keeps the copies. With the setting on, a committed write leaves one copy,
-/// which restores the photo; with it off, none, its record says that it is removed, and the
-/// restore is refused with the reason. A copy of a write before the setting was turned off stays,
-/// and is no restore of the latest write.
+/// A new installation keeps no copies: a committed write leaves nothing next to the photo. With the
+/// setting on, a committed write leaves one copy, which restores the photo; with it off, none, its
+/// record says that it is removed, and the restore is refused with the reason. A copy of a write
+/// before the setting was turned off stays, and is no restore of the latest write.
 #[test]
 fn a_committed_write_keeps_its_copy_of_the_original_only_where_the_setting_says_so() {
     if !writes_here() {
@@ -8412,9 +8417,28 @@ fn a_committed_write_keeps_its_copy_of_the_original_only_where_the_setting_says_
         mut lab,
         photo,
         original,
-    } = scene();
-    assert!(lab.engine.settings().keep_originals, "on in a new installation");
+    } = scene_in(Lab::installed());
+    assert!(!lab.engine.settings().keep_originals, "off in a new installation");
+    assert_eq!(
+        lab.engine.store().setting("settings").unwrap(),
+        None,
+        "nothing is saved"
+    );
     let originals = originals_of(&lab);
+
+    // A new installation: the write of another photo commits, and its copy is removed with
+    // FastTagger's folder.
+    let other = lab.photo("b.jpg", vec![xmp(&["old"]), iptc(&["old"])]);
+    lab.stage(&other, "+++first");
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert!(backup_of_outcome(&lab, &outcome).removed_ms.is_some());
+    assert!(
+        !lab.photos().join(".fasttagger").exists(),
+        "nothing is left next to the photos"
+    );
+    assert!(lab.engine.no_copy_of_last_write(&other).unwrap());
+    keep_originals(&mut lab, true);
 
     // On: one copy, restorable.
     lab.stage(&photo, "+++new");
@@ -8481,6 +8505,52 @@ fn a_committed_write_keeps_its_copy_of_the_original_only_where_the_setting_says_
     assert_eq!(files_under(&originals).len(), 3);
     let restore = retained(&lab).batches.remove(0);
     assert_eq!((restore.kind.as_str(), restore.copies.len()), ("restore", 1));
+}
+
+/// Settings that a version with the old default saved hold the setting as on, chosen or not
+/// (SPEC.md §8.8). They read as off, the start writes nothing, and a committed write keeps no copy.
+/// Once the user turns the setting on and saves, it stays on across restarts, and so does off.
+#[test]
+fn settings_of_an_earlier_version_read_as_off_and_a_later_choice_stays() {
+    if !writes_here() {
+        return;
+    }
+    let Scene { lab, photo, .. } = scene_in(Lab::installed());
+    // The settings as such a version saved them: every value, the setting on, no key of the choice.
+    let mut earlier = serde_json::to_value(lab.engine.settings()).unwrap();
+    earlier["keep_originals"] = serde_json::Value::Bool(true);
+    assert!(earlier.get(KEEP_ORIGINALS_CHOSEN).is_none());
+    lab.engine
+        .store()
+        .set_settings(&[], &[("settings", earlier.clone())], "user")
+        .unwrap();
+    let mut lab = lab.restart();
+    assert!(!lab.engine.settings().keep_originals, "read as off");
+    let stored = |lab: &Lab| lab.engine.store().setting("settings").unwrap().unwrap().0;
+    assert_eq!(stored(&lab), earlier, "the start writes nothing");
+    lab.stage(&photo, "+++new");
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert!(backup_of_outcome(&lab, &outcome).removed_ms.is_some());
+    assert!(!lab.photos().join(".fasttagger").exists());
+
+    // On, saved: on after each restart, and a write keeps its copy.
+    keep_originals(&mut lab, true);
+    assert_eq!(stored(&lab)[KEEP_ORIGINALS_CHOSEN], serde_json::Value::Bool(true));
+    let lab = lab.restart();
+    assert!(lab.engine.settings().keep_originals);
+    let mut lab = lab.restart();
+    assert!(lab.engine.settings().keep_originals);
+    lab.stage(&photo, "+++later");
+    let outcome = write_one(&lab);
+    assert!(is_committed(&outcome), "{outcome:?}");
+    assert_eq!(backup_of_outcome(&lab, &outcome).removed_ms, None);
+    assert_eq!(files_under(&originals_of(&lab)).len(), 1);
+
+    // Off, saved: off after a restart.
+    keep_originals(&mut lab, false);
+    let lab = lab.restart();
+    assert!(!lab.engine.settings().keep_originals);
 }
 
 /// A write that fails after its copy was made keeps the copy, whatever the setting says: here the

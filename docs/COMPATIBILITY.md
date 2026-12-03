@@ -129,7 +129,7 @@ different. The main reasons are these:
 | With several IPTC digests, a keyword edit updates each digest where it is. | Can leave an incorrect digest. | Other programs read the correct keywords. |
 | IPTC text in a coding that is not UTF-8 stays as it is. An edit that would write a guess is refused. | Declares the block UTF-8. The old text can then not be read correctly. | No text is lost. See "IPTC text in another coding". |
 | Data after the end of the image, and segments of an unknown kind, are kept. The review tells before the write what the write can make incorrect. | Writes the photo without a check. | You know the risk before the write. See "Data after the end of the image". |
-| Every write keeps the original. "Restore last write" and "Restore batch…" restore it. | Keeps no original. | You can undo a write. |
+| Every write makes and checks a copy of the original before it replaces the photo. With the setting "Keep a copy of each original after a write" (off by default), the copy stays, and "Restore last write" and "Restore batch…" restore it. | Keeps no original. | A write that fails or stops leaves the photo as it was. With the setting on, you can undo a write. |
 
 ### The window
 
@@ -234,16 +234,20 @@ different. The main reasons are these:
   the photo changed. A restore also restores the time of the earlier version. The
   permissions, the account that owns the file, extended attributes, access control lists and named
   streams stay. The creation time stays, except on Linux.
-- **No `_original` file** is left next to the photo. FastTagger keeps the original of each write in
-  `.fasttagger/originals` in the folder of the photo. The page **Retained Originals** shows what is
-  kept, by folder and batch. It removes originals when you tell it to, after a question.
-  An original stays while a write or a restore of its photo is not complete. When you remove the
-  originals of the last write, you cannot restore that write.
-- **The setting "Keep a copy of each original after a write"** (Settings, tab Writing) is on in a
-  new installation. When it is off, each write makes and checks its copy of the original as before.
-  When the photo is written and on the disk, the write removes that copy. A write that is not
-  complete keeps its copy. A restore keeps its copy too. Copies that are kept stay. The menu then
-  shows **Restore last write (no copy kept)** for the photo. An agent cannot turn the setting off.
+- **No `_original` file** is left next to the photo. Each write makes and checks a copy of the
+  original in `.fasttagger/originals` in the folder of the photo, before it replaces the photo.
+  The copy stays while a write or a restore of its photo is not complete.
+- **The setting "Keep a copy of each original after a write"** (Settings, tab Writing) is off in a
+  new installation. It is mainly for checking the writes. When it is off, the write removes its copy
+  when the photo is written and on the disk. The menu then shows **Restore last write (no copy
+  kept)** for the photo. A write that is not complete keeps its copy. A restore keeps its copy too.
+  When the setting is on, each write keeps its copy. The page **Retained Originals** shows what is
+  kept, by folder and batch. It removes copies when you tell it to, after a question. When you
+  remove the copies of the last write, you cannot restore that write. An agent cannot turn the
+  setting off.
+- **Versions 0.1.2 and earlier** had the setting on by default, and saved it as on. FastTagger reads
+  such saved settings as off, one time. When you turn the setting on again and save, it stays on.
+  The copies that the earlier version kept stay until you remove them in Retained Originals.
 - **A complete write leaves no file of FastTagger next to the photos.** This applies to each file
   system, also to a network share. With the setting off, the folder `.fasttagger` goes too when
   nothing is left in it. With the setting on, it holds only the retained originals.

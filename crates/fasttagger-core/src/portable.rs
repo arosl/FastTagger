@@ -28,6 +28,11 @@ const COMMENT: &str = "FastTagger Settings (portable)";
 /// The keys of FastTagger's own settings start with this.
 const OWN: &str = "FastTagger.";
 
+/// The key of "Keep a copy of each original after a write" (SPEC.md §8.8). Earlier versions wrote the
+/// setting as `keepOriginals`, with its old default, on, whether the user chose it or not. That key is
+/// not read: such a file leaves the setting as this computer has it, off by default.
+const KEEP_ORIGINALS: &str = "keepOriginalCopies";
+
 /// The origin of a field that came from the file, and that this computer did not have.
 pub const PROVENANCE: &str = "portable";
 
@@ -66,7 +71,7 @@ pub fn text(fields: &[FieldDefinition], settings: &Settings, folder: &Path) -> R
     for (name, on) in [
         ("useAbbreviations", settings.use_abbreviations),
         ("useSuggestions", settings.use_suggestions),
-        ("keepOriginals", settings.keep_originals),
+        (KEEP_ORIGINALS, settings.keep_originals),
         ("chooser.parents", chooser.parents),
         ("chooser.categories", chooser.categories),
         ("chooser.synonyms", chooser.synonyms),
@@ -162,7 +167,7 @@ pub fn read(engine: &Engine, file: &Path) -> Result<(Vec<FieldDefinition>, Setti
     };
     flag("useAbbreviations", &mut settings.use_abbreviations);
     flag("useSuggestions", &mut settings.use_suggestions);
-    flag("keepOriginals", &mut settings.keep_originals);
+    flag(KEEP_ORIGINALS, &mut settings.keep_originals);
     flag("chooser.parents", &mut settings.chooser.parents);
     flag("chooser.categories", &mut settings.chooser.categories);
     flag("chooser.synonyms", &mut settings.chooser.synonyms);
@@ -393,7 +398,8 @@ mod tests {
                 overlay: true,
                 ..SlideshowSettings::default()
             },
-            keep_originals: false,
+            // Not the default, so that the file must carry it.
+            keep_originals: true,
         }
     }
 
@@ -415,6 +421,7 @@ mod tests {
             "<entry key=\"FastTagger.useAbbreviations\">false</entry>",
             "<entry key=\"FastTagger.chooser.synonyms\">true</entry>",
             "<entry key=\"FastTagger.searchFolder.1\">../Photos</entry>",
+            "<entry key=\"FastTagger.keepOriginalCopies\">true</entry>",
         ] {
             assert!(text.contains(written), "{written} in {text}");
         }
@@ -483,6 +490,38 @@ mod tests {
         assert_eq!(read_fields[3].flat_field.as_deref(), Some("tags"));
         assert_eq!(read_fields[0].id, "title");
         assert_eq!(read_settings.slideshow.caption_fields, ["title", "tags"]);
+    }
+
+    /// An earlier version wrote "Keep a copy of each original after a write" with its old default, on,
+    /// under another key (SPEC.md §8.8). That key leaves the setting as this computer has it; the
+    /// current key gives the user's choice.
+    #[test]
+    fn the_copies_setting_of_an_earlier_version_is_not_read_and_the_current_one_is() {
+        let stick = Stick::new();
+        let fields = default_fields();
+        let mut settings = settings(&stick);
+        settings.keep_originals = false;
+        write(&stick.file(), &fields, &settings).unwrap();
+        let current = std::fs::read_to_string(stick.file()).unwrap();
+        let earlier = current.replace(
+            "<entry key=\"FastTagger.keepOriginalCopies\">false</entry>",
+            "<entry key=\"FastTagger.keepOriginals\">true</entry>",
+        );
+        assert_ne!(earlier, current);
+        std::fs::write(stick.file(), &earlier).unwrap();
+        let engine = Engine::open(stick.data.path()).unwrap();
+        assert!(!engine.settings().keep_originals, "off in a new installation");
+        let (_, read_settings) = read(&engine, &stick.file()).unwrap();
+        assert!(!read_settings.keep_originals);
+
+        // The current key, on, is read as on.
+        let chosen = earlier.replace(
+            "<entry key=\"FastTagger.keepOriginals\">true</entry>",
+            "<entry key=\"FastTagger.keepOriginalCopies\">true</entry>",
+        );
+        std::fs::write(stick.file(), &chosen).unwrap();
+        let (_, read_settings) = read(&engine, &stick.file()).unwrap();
+        assert!(read_settings.keep_originals);
     }
 
     #[test]

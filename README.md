@@ -4,8 +4,9 @@ FastTagger is a fast desktop app to tag photos. Use it to add keywords, a captio
 metadata of your photos. It runs on Windows, on macOS (Apple silicon) and on Linux.
 
 - **One download.** FastTagger is one program. You do not install Java, ExifTool or other programs.
-- **Safe writes.** FastTagger writes each photo in a transaction and verifies the result. It keeps
-  the original of each photo that it writes. You can restore the original.
+- **Safe writes.** FastTagger writes each photo in a transaction. It writes the new photo to a new
+  file, reads it again and verifies it. Only then does the new file replace the photo. A write that
+  fails or stops leaves the photo as it was.
 - **Fast with large folders.** FastTagger shows folders of 10,000 photos and keyword lists of
   thousands of keywords.
 
@@ -35,13 +36,50 @@ the menus, and the light look.
 
 You can also [build FastTagger from source](#build-from-source).
 
-- **macOS (Apple silicon), with Homebrew:** `brew tap arosl/fasttagger https://github.com/arosl/FastTagger`,
-  then `brew trust --tap arosl/fasttagger`, then `brew install --cask fasttagger`.
-- **Windows x64, with Scoop:** `scoop bucket add fasttagger https://github.com/arosl/FastTagger`, then
-  `scoop install fasttagger`. Or with winget, when the package is in the winget community repository: `winget install arosl.FastTagger`.
-- **Linux and macOS, with Nix:** see [Linux and macOS with Nix](docs/INSTALL.md#linux-and-macos-with-nix).
+### macOS (Apple silicon), with Homebrew
 
-See [Install](docs/INSTALL.md) for downloads, the first start on macOS, updates and removal.
+```sh
+brew tap arosl/fasttagger https://github.com/arosl/FastTagger
+brew trust --tap arosl/fasttagger
+brew install --cask fasttagger
+```
+
+To update:
+
+```sh
+brew update && brew upgrade --cask fasttagger
+```
+
+After an update, quit FastTagger and start it again.
+
+### Windows x64, with Scoop
+
+```powershell
+scoop bucket add fasttagger https://github.com/arosl/FastTagger
+scoop install fasttagger
+```
+
+To update:
+
+```powershell
+scoop update fasttagger
+```
+
+Or install it with winget, when the package is in the winget community repository:
+
+```powershell
+winget install arosl.FastTagger
+```
+
+### Download
+
+Download the zip file for macOS or Windows from the
+[latest release](https://github.com/arosl/FastTagger/releases/latest). See [Install](docs/INSTALL.md)
+for the first start on macOS and for removal.
+
+### Linux and macOS, with Nix
+
+See [Linux and macOS with Nix](docs/INSTALL.md#linux-and-macos-with-nix).
 
 ## Use FastTagger
 
@@ -98,15 +136,18 @@ tells why.
 
 ### Restore a photo
 
-The menu has two commands that restore originals:
+Each write makes a copy of the photo before it replaces the photo. When the write is complete,
+FastTagger removes the copy. Thus a complete write leaves nothing next to the photos.
+
+To keep these copies, tick **Keep a copy of each original after a write** in **Settings**, on the
+tab **Writing**. This setting is off by default. It is mainly for checking the writes. With it on,
+FastTagger keeps the copies in the folder `.fasttagger/originals`, next to the photos, and the menu
+has two commands that restore them:
 
 - **Restore last write** restores the selected photo as it was before its last write.
 - **Restore batch…** restores all photos of one write.
 
-FastTagger keeps the original of each photo that it writes in the folder `.fasttagger/originals`,
-next to the photo. **Retained Originals** in the menu shows these originals. You can remove them
-there. To keep no original after a write, remove the tick from **Keep a copy of each original after
-a write** in **Settings**, on the tab **Writing**. Then you cannot restore these writes.
+**Retained Originals** in the menu shows the copies that are kept. You can remove them there.
 
 ### More
 
@@ -203,8 +244,9 @@ FastTagger keeps its settings, the staged changes and the journal of its writes 
 | macOS | `~/Library/Application Support/FastTagger` |
 | Linux | `~/.local/share/fasttagger` (or `$XDG_DATA_HOME/fasttagger`) |
 
-An update or an uninstall does not remove this folder. The originals are not in it: they are in
-`.fasttagger/originals` next to the photos.
+An update or an uninstall does not remove this folder. When the setting **Keep a copy of each
+original after a write** is on, the copies are not in it: they are in `.fasttagger/originals` next to
+the photos.
 
 ## Command line
 
@@ -226,8 +268,9 @@ Scripts and AI agents can use FastTagger too:
 - `fasttagger mcp --folder DIR` starts an MCP server on the standard input and output.
 
 What a script or an agent stages waits in the pending changes. The pending changes show who staged
-it. The MCP server uses only the folders that you give it. A script or an agent cannot remove
-originals, change or import the settings, or update the search index.
+it. The MCP server uses only the folders that you give it. A script or an agent can change and import
+the settings and update the search index. It cannot remove retained originals, and it cannot turn off
+the setting **Keep a copy of each original after a write**.
 
 The window needs OpenGL 2.0 (or OpenGL ES 2.0). On Windows without OpenGL, for example on a remote
 desktop, FastTagger uses DirectX 12. On macOS and Linux without OpenGL, the window does not open and
