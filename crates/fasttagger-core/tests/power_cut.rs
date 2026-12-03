@@ -12,12 +12,16 @@
 //!
 //! The photo is in the folder of the run, or, with `FASTTAGGER_POWER_PHOTOS_IN`, in a folder on
 //! another volume: the file system under test. FastTagger's own data stays in the folder of the run.
+//! With `FASTTAGGER_POWER_FILL` that volume is the run's alone: [`check`] also has the clean-up of
+//! leftovers made and fills the volume after it, and [`clean_up`] does the same after the volume
+//! was repaired. Each time the photo must be unchanged on the disk (SPEC.md §4.1, §8.9).
 
 mod common;
 
 use common::{iptc, xmp};
 use fasttagger_core::commit::{FileOutcome, Step};
 use fasttagger_core::engine::{Engine, StageRequest};
+use fasttagger_core::model::RefusalCode;
 use fasttagger_core::store::TxState;
 use fasttagger_core::{Error, synth, thumbs};
 use std::io::{BufRead, Write};
@@ -292,7 +296,88 @@ fn check() {
     if on_disk != Version::Missing {
         assert_eq!(thumbs::list_folder(&photos).unwrap().entries.len(), 1);
     }
+    if environment("FASTTAGGER_POWER_FILL").is_some() {
+        println!("{}", cleaned_up(&engine, &photos));
+    }
     println!("CHECK PASS");
+}
+
+/// After the check, once the volume of the photo has been repaired: the clean-up again.
+#[test]
+#[ignore = "runs after the check and a repair of the volume, as a second process of the test in this file"]
+fn clean_up() {
+    let Some(dir) = environment("FASTTAGGER_POWER_DIR").map(PathBuf::from) else {
+        return;
+    };
+    if environment("FASTTAGGER_POWER_FILL").is_none() {
+        return;
+    }
+    let engine = common::engine(&dir.join("data"));
+    println!("{}", cleaned_up(&engine, &photos_folder(&dir)));
+    println!("CLEAN-UP PASS");
+}
+
+/// The explicit clean-up of FastTagger's leftovers next to the photo, as the Recovery view has it
+/// made (SPEC.md §8.8), and then a file that takes all the free space of the photo's volume, forced
+/// to the disk. Had the clean-up freed clusters of the photo, that file has written over them: the
+/// photo, read from the disk past the system's cache, must be what it was. Only with
+/// `FASTTAGGER_POWER_FILL`: the volume is one of the run alone. Says what the clean-up did.
+fn cleaned_up(engine: &Engine, photos: &Path) -> String {
+    let photo = photos.join("a.jpg");
+    let before = read_from_the_disk(&photo);
+    let leftovers = engine.inventory(photos).unwrap().orphan_staging.len();
+    let cleaned = match engine.clean_staging(photos) {
+        Ok(removed) => format!("removed-{removed}"),
+        Err(e) if e.refusal == Some(RefusalCode::DriveNotChecked) => "refused".to_string(),
+        Err(e) => panic!("the clean-up failed: {e}"),
+    };
+    let left = engine.inventory(photos).unwrap().orphan_staging.len();
+    let filler = photos.parent().unwrap().join("filler");
+    let mut file = std::fs::File::create_new(&filler).unwrap();
+    for size in [1 << 20, 4096] {
+        let chunk = vec![0xa5_u8; size];
+        while file.write_all(&chunk).is_ok() {}
+    }
+    let _ = file.sync_all();
+    drop(file);
+    let after = read_from_the_disk(&photo);
+    std::fs::remove_file(&filler).unwrap();
+    assert!(
+        after == before,
+        "the photo changed when its volume was filled after the clean-up ({cleaned})"
+    );
+    format!("CLEANUP leftovers={leftovers} cleanup={cleaned} left={left} photo=unchanged")
+}
+
+/// The bytes of a file as its clusters on the disk hold them, past the system's cache of it; `None`
+/// when it cannot be read.
+#[cfg(windows)]
+fn read_from_the_disk(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    /// A read past the cache must be of whole sectors, into memory that starts at one.
+    #[repr(align(4096))]
+    struct Block([u8; 4096]);
+    // FILE_FLAG_NO_BUFFERING
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x2000_0000)
+        .open(path)
+        .ok()?;
+    let mut bytes = Vec::new();
+    let mut block = Box::new(Block([0; 4096]));
+    loop {
+        let got = file.read(&mut block.0).ok()?;
+        bytes.extend_from_slice(&block.0[..got]);
+        if got < block.0.len() {
+            return Some(bytes);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn read_from_the_disk(path: &Path) -> Option<Vec<u8>> {
+    std::fs::read(path).ok()
 }
 
 /// The states of the transactions that the journal has, as it has them. `none` when a power cut took
