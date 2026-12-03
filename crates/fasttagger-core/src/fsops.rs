@@ -2503,10 +2503,11 @@ fn system_trash(file: &Path) -> std::result::Result<(), Reason> {
 /// The lock of the one active writer of a destination (SPEC.md §8.7). It is an operating-system
 /// lock on a persistent file in the application's own area, keyed by where the destination is,
 /// never by the photo's own file: after a replace the path names another file. Dropping the
-/// value releases the lock. The lock file itself is never removed.
+/// value releases the lock at once, also where a child process has a copy of the open lock file.
+/// The lock file itself is never removed.
 #[derive(Debug)]
 pub struct WriterLock {
-    _file: File,
+    file: File,
     /// The photo's folder, kept open. Some file systems of Linux (FAT, exFAT) number a folder
     /// anew when nobody has used it for a while; an open folder keeps its number, and with it
     /// the key that every other writer finds.
@@ -2554,6 +2555,18 @@ impl WriterLock {
         return Some(self.folder_handle.sync_all());
         #[cfg(not(unix))]
         None
+    }
+}
+
+impl Drop for WriterLock {
+    /// The lock is released by its own call before the file is closed. Closing alone does not
+    /// release it on Unix while a child process that another thread started a moment before has
+    /// not run its own program yet: the child has a copy of the open file, and the lock is held
+    /// until every copy is closed. The call releases it for every copy (`flock(2)`). On Windows,
+    /// the system releases the lock of a closed file only when it gets to it, and recommends the
+    /// call (`LockFileEx`).
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 
@@ -2671,17 +2684,18 @@ fn lock_writer_as(lock_dir: &Path, destination: &Path, list: bool) -> Result<Opt
         .write(true)
         .open(&path)
         .map_err(|e| Error::io("opening the writer lock", &path, &e))?;
-    // "Locked" is believed only after a short wait. On Unix a child process that any thread
-    // starts holds a copy of every open file until it runs its own program, and with it the lock
-    // of a writer that has just finished; on Windows the lock of a process that has ended is
-    // released a moment after it. Both last an instant. A real writer holds the lock for its
-    // whole transaction.
+    // "Locked" is believed only after a short wait. A writer that finishes releases its lock itself
+    // ([`WriterLock`]'s drop), but a process that ended without that keeps it a moment longer: on
+    // Unix in a child process that one of its threads started and that has not run its own program
+    // yet (the child has a copy of every open file), and on Windows until the system releases the
+    // locks of the ended process. Both last an instant. A real writer holds the lock for its whole
+    // transaction.
     let since = std::time::Instant::now();
     loop {
         match file.try_lock() {
             Ok(()) => {
                 return Ok(Some(WriterLock {
-                    _file: file,
+                    file,
                     #[cfg(unix)]
                     folder_handle: open_folder,
                     folder_path: folder.to_path_buf(),

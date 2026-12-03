@@ -4632,7 +4632,9 @@ fn a_missing_photo_without_an_intact_copy_needs_a_review() {
     let recovered = lab.engine.recover().unwrap();
     assert_eq!(
         (recovered[0].decision, recovered[0].state),
-        (Some(Decision::Review), TxState::NeedsRecovery)
+        (Some(Decision::Review), TxState::NeedsRecovery),
+        "{}",
+        recovered[0].detail
     );
     let items = lab.engine.recovery_items().unwrap();
     assert!(items.len() == 1 && !items[0].can_put_back);
@@ -4642,6 +4644,117 @@ fn a_missing_photo_without_an_intact_copy_needs_a_review() {
     let resolved = lab.engine.resolve(&id, Resolution::AcceptCurrent).unwrap();
     assert_eq!(resolved.state, TxState::Failed);
     assert!(lab.engine.recovery_items().unwrap().is_empty());
+}
+
+/// The same, while a program that another thread started during the write is not running yet. Until
+/// it runs, the child has a copy of each file that was open when it was started, also of the lock
+/// file that the write held (Unix); a test on another thread of the same test program can start one
+/// at any moment. The lock is free all the same when the write has ended: recovery does not take
+/// the photo for one that another FastTagger works on, and decides at once (SPEC.md §8.7, §8.9).
+#[cfg(unix)]
+#[test]
+fn a_program_started_during_a_write_keeps_nothing_of_its_lock() {
+    if !writes_here() {
+        return;
+    }
+    let Scene { mut lab, photo, .. } = scene();
+    lab.stage(&photo, "+++new");
+    let held = Arc::new(Mutex::new(None));
+    let holder = Arc::clone(&held);
+    lab.engine.set_fault(Some(Box::new(move |at| {
+        if at == Step::Verified {
+            *holder.lock().unwrap() = Some(HeldStart::begin());
+            return Err(Error::internal("stopped at Verified by the test"));
+        }
+        Ok(())
+    })));
+    assert!(is_interrupted(&write_one(&lab)));
+    let lab = lab.restart();
+    let child = held
+        .lock()
+        .unwrap()
+        .take()
+        .expect("a program was started during the write");
+    let locks = std::fs::canonicalize(lab.data_dir().join(fasttagger_core::store::LOCK_FOLDER)).unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            child.has_open_in(&locks),
+            Some(true),
+            "the child has a copy of the lock file"
+        );
+    }
+    std::fs::remove_file(&photo).unwrap();
+    let recovered = lab.engine.recover().unwrap();
+    assert_eq!(
+        (recovered[0].decision, recovered[0].state),
+        (Some(Decision::Review), TxState::NeedsRecovery),
+        "{}",
+        recovered[0].detail
+    );
+    drop(child);
+}
+
+/// A program (`true`) that another thread of this process starts, held after the start and before
+/// the program runs: the child has then a copy of every file that this process had open, as each
+/// child of a Unix process has for a moment. Dropping it lets the program run and waits for its end.
+#[cfg(unix)]
+struct HeldStart {
+    pid: u32,
+    go: std::io::PipeWriter,
+    started: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl HeldStart {
+    /// Starts the child, and returns when it is held.
+    #[allow(unsafe_code)]
+    fn begin() -> HeldStart {
+        use std::io::{Read, Write};
+        use std::os::unix::process::CommandExt;
+        let (mut held, held_by_child) = std::io::pipe().unwrap();
+        let (go_for_child, go) = std::io::pipe().unwrap();
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the closure runs in the child between the fork and the program, and makes only calls
+        // that may be made there (getpid, and write and read on pipes); it allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                (&held_by_child).write_all(&std::process::id().to_ne_bytes())?;
+                (&go_for_child).read_exact(&mut [0])
+            });
+        }
+        // `spawn` returns only when the program runs, so another thread waits for it.
+        let started = std::thread::spawn(move || {
+            let _ = command.spawn().expect("the child starts").wait();
+        });
+        let mut pid = [0; 4];
+        held.read_exact(&mut pid).expect("the child is held before its program");
+        HeldStart {
+            pid: u32::from_ne_bytes(pid),
+            go,
+            started: Some(started),
+        }
+    }
+
+    /// Whether the child has a file in `folder` open; `None` where the system does not say (it is
+    /// read in /proc, which Linux has).
+    fn has_open_in(&self, folder: &Path) -> Option<bool> {
+        let open = std::fs::read_dir(format!("/proc/{}/fd", self.pid)).ok()?;
+        Some(
+            open.flatten()
+                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|file| file.starts_with(folder))),
+        )
+    }
+}
+
+#[cfg(unix)]
+impl Drop for HeldStart {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = (&self.go).write_all(b"g");
+        if let Some(started) = self.started.take() {
+            let _ = started.join();
+        }
+    }
 }
 
 #[test]
