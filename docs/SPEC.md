@@ -852,8 +852,10 @@ backend shares it.
 - Finalise, **flush** and fingerprint the prepared file, after all changes of content and
   attributes. *This flush is mandatory*: without it, a power cut right after the replace can leave a
   photo of zero length or a partial one. A failed or unsupported flush **refuses the write**:
-  - **macOS:** `fsync` **followed by `fcntl(F_FULLFSYNC)`**; a plain `fsync` can return while the
-    data is still in the drive's cache,
+  - **macOS:** **`fcntl(F_FULLFSYNC)`**, which does what `fsync` does and then flushes the drive's
+    cache; a plain `fsync` can return while the data is still in the drive's cache. One call is
+    enough: a separate `fsync` before it adds nothing, and on a share each extra flush is one more
+    request to the server,
   - **Windows:** `FlushFileBuffers` (Rust's `File::sync_all`).
 
   Making the backup's directory entry durable stays best effort.
