@@ -148,9 +148,11 @@ pub(crate) struct Exporting {
 
 /// The picture of the slide and the band of its caption inside `area`: the band is a share of the
 /// area at the chosen side, and the picture has the rest, or all of it when the caption is drawn over
-/// it. Without caption fields there is no band.
-pub(crate) fn slide_layout(area: Rect, settings: &SlideshowSettings) -> (Rect, Option<Rect>) {
-    if settings.caption_fields.is_empty() {
+/// it. Without caption fields, and for a slide whose caption has no line (none of its fields has a
+/// value, or it is not read yet), there is no band: the photo has the whole screen, and no empty
+/// band is left beside it.
+pub(crate) fn slide_layout(area: Rect, settings: &SlideshowSettings, caption: &str) -> (Rect, Option<Rect>) {
+    if settings.caption_fields.is_empty() || caption.trim().is_empty() {
         return (area, None);
     }
     let share = f32::from(settings.caption_share) / 100.0;
@@ -488,16 +490,20 @@ impl App {
         }
         CentralPanel::default().frame(Frame::new().fill(GROUND)).show(ui, |ui| {
             let area = ui.max_rect();
-            let (picture, band) = slide_layout(area, &settings);
+            let caption = viewing
+                .show
+                .as_ref()
+                .and_then(|show| show.captions.get(&viewing.at))
+                .cloned()
+                .unwrap_or_default();
+            let (picture, band) = slide_layout(area, &settings, &caption);
             let builder = UiBuilder::new().max_rect(picture).id_salt("slide");
             ui.scope_builder(builder, |ui| self.larger_view_picture(ui, viewing, &buttons, asks));
             let Some(show) = viewing.show.as_ref() else { return };
-            if let (Some(band), Some(caption)) = (band, show.captions.get(&viewing.at)) {
-                paint_caption(ui.painter(), band, caption, &settings);
-                if !caption.is_empty() {
-                    let said = ui.interact(band, Id::unique("slide caption"), Sense::hover());
-                    said.widget_info(|| WidgetInfo::labeled(Role::Label, true, caption));
-                }
+            if let Some(band) = band {
+                paint_caption(ui.painter(), band, &caption, &settings);
+                let said = ui.interact(band, Id::unique("slide caption"), Sense::hover());
+                said.widget_info(|| WidgetInfo::labeled(Role::Label, true, &caption));
             }
             if let Some((alert, _)) = &show.alert {
                 let place = Rect::from_center_size(area.center(), vec2(area.width().min(420.0), 44.0));
@@ -887,7 +893,7 @@ impl Work {
         if let Some(viewport) = input.viewports.get_mut(&ViewportId::ROOT) {
             viewport.native_pixels_per_point = Some(self.pixels_per_point);
         }
-        let (place, band) = slide_layout(area, settings);
+        let (place, band) = slide_layout(area, settings, caption);
         let mut image = ColorImage::filled([self.size[0] as usize, self.size[1] as usize], GROUND);
         // The photo is scaled into its place directly; the caption is drawn over it by egui's painter.
         let at = fit(place, [picture.width as usize, picture.height as usize]);
@@ -934,27 +940,39 @@ mod tests {
     #[test]
     fn the_caption_has_its_share_at_its_side_and_the_photo_the_rest() {
         let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(1000.0, 500.0));
-        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Below, false));
+        let said = "A caption";
+        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Below, false), said);
         assert_eq!(band, Some(Rect::from_min_max(pos2(10.0, 420.0), pos2(1010.0, 520.0))));
         assert_eq!(photo, Rect::from_min_max(pos2(10.0, 20.0), pos2(1010.0, 420.0)));
-        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Above, false));
+        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Above, false), said);
         assert_eq!(band, Some(Rect::from_min_max(pos2(10.0, 20.0), pos2(1010.0, 120.0))));
         assert_eq!(photo, Rect::from_min_max(pos2(10.0, 120.0), pos2(1010.0, 520.0)));
-        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Left, false));
+        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Left, false), said);
         assert_eq!(band, Some(Rect::from_min_max(pos2(10.0, 20.0), pos2(210.0, 520.0))));
         assert_eq!(photo, Rect::from_min_max(pos2(210.0, 20.0), pos2(1010.0, 520.0)));
-        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Right, false));
+        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Right, false), said);
         assert_eq!(band, Some(Rect::from_min_max(pos2(810.0, 20.0), pos2(1010.0, 520.0))));
         assert_eq!(photo, Rect::from_min_max(pos2(10.0, 20.0), pos2(810.0, 520.0)));
         // Over the photo, the photo has all of it.
-        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Right, true));
+        let (photo, band) = slide_layout(area, &settings(CaptionPlace::Right, true), said);
         assert_eq!((photo, band.map(|band| band.left())), (area, Some(810.0)));
         // Without a field there is no caption.
         let none = SlideshowSettings {
             caption_fields: Vec::new(),
             ..settings(CaptionPlace::Below, false)
         };
-        assert_eq!(slide_layout(area, &none), (area, None));
+        assert_eq!(slide_layout(area, &none, said), (area, None));
+        // A caption without a line leaves no empty band: the photo has the whole screen, at every side.
+        for place in [
+            CaptionPlace::Below,
+            CaptionPlace::Above,
+            CaptionPlace::Left,
+            CaptionPlace::Right,
+        ] {
+            for nothing in ["", " ", "\n"] {
+                assert_eq!(slide_layout(area, &settings(place, false), nothing), (area, None));
+            }
+        }
     }
 
     #[test]

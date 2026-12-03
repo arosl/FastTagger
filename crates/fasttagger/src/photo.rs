@@ -81,6 +81,9 @@ pub struct LargerView {
     /// Zoomed: the pixel in the middle of the screen, and how many squares of the picture the
     /// graphics hardware holds.
     pub full: Option<(f32, f32, usize)>,
+    /// Where the picture was drawn at the last frame, in points of the window. Zoomed in, most of it
+    /// may be outside the screen.
+    pub drawn: Rect,
 }
 
 /// What the user asked for in the view.
@@ -131,6 +134,7 @@ impl App {
             zoom: viewing.zooming.level(),
             beside: viewing.beside,
             full: whole.map(|(_, middle, tiles)| (middle.x, middle.y, tiles)),
+            drawn: viewing.zooming.drawn(),
         })
     }
 

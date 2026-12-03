@@ -1,7 +1,8 @@
 //! The larger photo view, FPT's single-image view (SPEC.md §3.2), with Ctrl-O (§3.8).
 
 use super::*;
-use eframe::egui::{PointerButton, Pos2, Theme, ViewportId, pos2, vec2};
+use eframe::egui::epaint::MarginF32;
+use eframe::egui::{PointerButton, Pos2, Rect, SafeAreaInsets, Theme, ViewportId, pos2, vec2};
 use fasttagger::photo::LargerView;
 
 impl Window {
@@ -789,6 +790,165 @@ fn the_way_back_to_the_photos_is_there_for_the_mouse_in_the_light_look() {
 #[test]
 fn the_way_back_to_the_photos_is_there_for_the_mouse_in_the_dark_look() {
     the_way_back_to_the_photos_is_there_for_the_mouse(Theme::Dark);
+}
+
+/// About the height of the menu bar beside the camera of a MacBook with a notch, which a window in full
+/// screen keeps out of.
+const NOTCH: f32 = 38.0;
+
+/// A landscape, a portrait and a wide photo.
+fn shaped_photos() -> tempfile::TempDir {
+    let photos = tempfile::tempdir().unwrap();
+    for (name, width, height) in [
+        ("1-landscape.jpg", 1500, 1000),
+        ("2-portrait.jpg", 1000, 1500),
+        ("3-wide.jpg", 1600, 900),
+    ] {
+        let spec = synth::JpegSpec {
+            width,
+            height,
+            seed: u32::from(width) + u32::from(height),
+            ..synth::JpegSpec::default()
+        };
+        std::fs::write(photos.path().join(name), synth::jpeg(&spec).unwrap()).unwrap();
+    }
+    photos
+}
+
+impl Window {
+    /// The window of this size, in full screen or not; `notch` is kept free at its top (egui's safe area).
+    fn window_of(&mut self, size: eframe::egui::Vec2, notch: f32, full: bool) {
+        self.harness.set_size(size);
+        let input = self.harness.input_mut();
+        input.safe_area_insets = Some(SafeAreaInsets(MarginF32 {
+            top: notch,
+            ..MarginF32::default()
+        }));
+        let root = input.viewports.entry(ViewportId::ROOT).or_default();
+        (root.maximized, root.fullscreen) = (Some(false), Some(full));
+        self.turn_for(Duration::from_millis(60));
+    }
+
+    /// The bar has the height of its one row; under it, the ground of the photo goes to the edges of the
+    /// screen, and the photo is in its middle, as large as the ground allows: what is left of the ground is
+    /// as much on one side as on the other, and never at one side alone.
+    fn fills_what_the_bar_leaves(&self, name: &str, place: &str) {
+        let screen = self.harness.ctx.content_rect();
+        let back = self
+            .harness
+            .get_by_role_and_label(Role::Button, "Back to the photos")
+            .rect();
+        let tools = self.harness.get_by_role_and_label(Role::Button, "Zoom to fit").rect();
+        let ground = self
+            .harness
+            .get_by_role_and_label(Role::Image, &format!("The photo {name}"))
+            .rect();
+        assert!(
+            (tools.center().y - back.center().y).abs() < 1.0,
+            "{place}: the buttons are in one row"
+        );
+        // The bar's margin is 9 points above and below the row.
+        let bar = ground.top() - screen.top();
+        assert!(
+            bar <= back.height() + 2.0 * 9.0 + 1.0,
+            "{place}: the bar is {bar} points high, for a row of {}",
+            back.height()
+        );
+        assert_eq!(
+            (ground.left(), ground.right(), ground.bottom()),
+            (screen.left(), screen.right(), screen.bottom()),
+            "{place}: the ground {ground:?} goes to the edges of the screen {screen:?}"
+        );
+        self.fitted_in(name, ground, place);
+    }
+
+    /// The photo is in the middle of its ground, as large as the ground allows, and keeps its shape.
+    pub(super) fn fitted_in(&self, name: &str, ground: Rect, place: &str) {
+        let view = self.view();
+        let drawn = view.drawn;
+        let (width, height) = view.size.expect("the picture is there");
+        let shape = |rect: Rect| rect.width() / rect.height();
+        assert!(
+            (shape(drawn) - width as f32 / height as f32).abs() < 0.01,
+            "{place}: {name} keeps its shape: {drawn:?}"
+        );
+        assert!(
+            (drawn.center() - ground.center()).length() < 0.5,
+            "{place}: {name} {drawn:?} is in the middle of {ground:?}"
+        );
+        let wide = (drawn.width() - ground.width()).abs() < 0.5 && drawn.height() <= ground.height() + 0.5;
+        let high = (drawn.height() - ground.height()).abs() < 0.5 && drawn.width() <= ground.width() + 0.5;
+        assert!(
+            wide || high,
+            "{place}: {name} {drawn:?} is as large as {ground:?} allows"
+        );
+    }
+}
+
+/// In the full screen of a Mac, with and without the notch, the photo has all that the bar leaves, and a
+/// change of the window's size fits it again: no band is left below it.
+fn the_photo_has_the_whole_screen_but_the_bar_in_full_screen(theme: Theme) {
+    let data = tempfile::tempdir().unwrap();
+    let photos = shaped_photos();
+    let mut window = start(data.path());
+    window.open(photos.path());
+    window.appearance(theme);
+    window.double_click_photo("1-landscape.jpg", Modifiers::NONE);
+    window.until_viewed("1-landscape.jpg");
+    window.fills_what_the_bar_leaves("1-landscape.jpg", "an ordinary window");
+    let before = window.view().drawn;
+    let screens = [
+        ("a 14-inch MacBook Pro", vec2(1512.0, 982.0), 0.0),
+        ("a 16-inch MacBook Pro", vec2(1728.0, 1117.0), 0.0),
+        (
+            "a 14-inch MacBook Pro below its camera",
+            vec2(1512.0, 982.0 - NOTCH),
+            0.0,
+        ),
+        (
+            "a 14-inch MacBook Pro with the notch as a safe area",
+            vec2(1512.0, 982.0),
+            NOTCH,
+        ),
+        (
+            "a 16-inch MacBook Pro with the notch as a safe area",
+            vec2(1728.0, 1117.0),
+            NOTCH,
+        ),
+    ];
+    for (screen, size, notch) in screens {
+        // From the window to the full screen, the photo that is shown is fitted again.
+        window.window_of(size, notch, true);
+        assert_ne!(window.view().drawn, before, "{screen}: fitted again");
+        window.fills_what_the_bar_leaves("1-landscape.jpg", screen);
+        for name in ["2-portrait.jpg", "3-wide.jpg"] {
+            window.key(Key::ArrowRight);
+            window.until_viewed(name);
+            window.fills_what_the_bar_leaves(name, screen);
+        }
+        window.key(Key::ArrowLeft);
+        window.until_viewed("2-portrait.jpg");
+        window.key(Key::ArrowLeft);
+        window.until_viewed("1-landscape.jpg");
+        // Back to the window: fitted again too.
+        window.window_of(vec2(1400.0, 900.0), 0.0, false);
+        window.fills_what_the_bar_leaves("1-landscape.jpg", "the window again");
+        assert_eq!(
+            window.view().drawn,
+            before,
+            "{screen}: as large as before in the window"
+        );
+    }
+}
+
+#[test]
+fn the_photo_has_the_whole_screen_but_the_bar_in_full_screen_in_the_light_look() {
+    the_photo_has_the_whole_screen_but_the_bar_in_full_screen(Theme::Light);
+}
+
+#[test]
+fn the_photo_has_the_whole_screen_but_the_bar_in_full_screen_in_the_dark_look() {
+    the_photo_has_the_whole_screen_but_the_bar_in_full_screen(Theme::Dark);
 }
 
 #[test]

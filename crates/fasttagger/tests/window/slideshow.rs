@@ -222,6 +222,53 @@ fn a_new_installation_waits_on_the_first_slide_with_its_buttons_and_the_caption_
     assert!(window.app().slideshow().is_none());
 }
 
+/// In the full screen of a Mac, with FPT 4.3's new installation (the caption below the photo, 30 % of the
+/// screen, beside it): a slide with a caption leaves the band below the photo to it, and a slide whose
+/// caption has no line has the whole screen above the buttons, with no empty band below the photo.
+#[test]
+fn a_slide_without_a_caption_leaves_no_empty_band_below_the_photo() {
+    let data = tempfile::tempdir().unwrap();
+    let (photos, first) = tagged_folder();
+    stage_value(data.path(), &first, "caption", "Lazy day");
+    let mut window = start(data.path());
+    window.harness.set_size(eframe::egui::vec2(1512.0, 982.0));
+    window.open(photos.path());
+    window.click_photo("IMG_00001.jpg", Modifiers::NONE);
+    window.click_photo("IMG_00002.jpg", Modifiers::SHIFT);
+    window.key(Key::Space);
+    window.until_slide("IMG_00001.jpg", "1 of 2");
+    window.until_slide_caption("Lazy day");
+    window.turn_for(Duration::from_millis(60));
+    let screen = window.harness.ctx.content_rect();
+    let rect = |window: &Window, role, label: &str| window.harness.get_by_role_and_label(role, label).rect();
+    // The bar of the buttons has a margin of 6 points above them (and the button's own of 1).
+    let bar = rect(&window, Role::Button, "Back to the photos").top() - 6.0;
+    let on_bar = |bottom: f32| bottom <= bar + 0.5 && bar - bottom < 2.0;
+    let ground = rect(&window, Role::Image, "The photo IMG_00001.jpg");
+    let band = rect(&window, Role::Label, "Lazy day");
+    assert_eq!(ground.top(), screen.top());
+    assert!(
+        (ground.bottom() - band.top()).abs() < 0.5,
+        "{ground:?} is above {band:?}"
+    );
+    assert!(on_bar(band.bottom()), "{band:?} is on the bar at {bar}");
+    let share = band.height() / (band.bottom() - screen.top());
+    assert!((share - 0.3).abs() < 0.01, "the caption has 30 %: {share}");
+    window.fitted_in("IMG_00001.jpg", ground, "a slide with a caption");
+
+    window.key(Key::ArrowRight);
+    window.until_slide("IMG_00002.jpg", "2 of 2");
+    window.until_slide_caption("");
+    window.turn_for(Duration::from_millis(60));
+    let ground = rect(&window, Role::Image, "The photo IMG_00002.jpg");
+    assert_eq!(ground.top(), screen.top());
+    assert!(on_bar(ground.bottom()), "{ground:?} goes down to the bar at {bar}");
+    assert!(!window.says("Lazy day"), "no caption, and no band for it");
+    window.fitted_in("IMG_00002.jpg", ground, "a slide without a caption");
+    window.key(Key::Escape);
+    assert!(window.app().slideshow().is_none());
+}
+
 #[test]
 fn it_plays_from_the_start_without_buttons_and_one_photo_is_a_slideshow_too() {
     let data = tempfile::tempdir().unwrap();
@@ -402,22 +449,32 @@ fn export_writes_the_slides_with_their_captions_as_numbered_jpegs_into_a_new_fol
         white > 200 && black > 100_000,
         "the caption is written: {white} white, {black} black"
     );
-    let (_, white, _) = tally(&slides[1], 0, band, 1400, 900);
-    assert_eq!(white, 0, "a photo without a caption has an empty band");
-    // The photo is in the middle of the rest, as large as it fits, as the slideshow draws it.
-    for (slide, name) in slides.iter().zip(["IMG_00001.jpg", "IMG_00002.jpg", "IMG_00003.jpg"]) {
+    // The photo is in the middle of what the caption leaves, as large as it fits, as the slideshow draws
+    // it. A slide without a caption has no band: the photo has the whole slide.
+    let heights = [band, 900, 900];
+    for ((slide, name), high) in slides
+        .iter()
+        .zip(["IMG_00001.jpg", "IMG_00002.jpg", "IMG_00003.jpg"])
+        .zip(heights)
+    {
         let photo = picture(&photos.path().join(name), FULL).unwrap();
-        let (width, height) = (band * 4 / 3, band);
+        let (width, height) = (high * 4 / 3, high);
         let left = (1400 - width) / 2;
         let (_, _, colour) = tally(slide, left + 4, 4, left + width - 4, height - 4);
         assert!(
             colour + 100 > ((width - 8) * (height - 8)) as usize / 2,
             "{name} is drawn"
         );
-        let (black, _, _) = tally(slide, 0, 0, left - 4, band);
+        // Down to its own bottom edge: no empty band is left below it.
+        let (_, _, colour) = tally(slide, left + 4, height - 40, left + width - 4, height - 4);
+        assert!(
+            colour + 100 > ((width - 8) * 36) as usize / 2,
+            "{name} is drawn down to {height}"
+        );
+        let (black, _, _) = tally(slide, 0, 0, left - 4, high);
         assert_eq!(
             black,
-            ((left - 4) * band) as usize,
+            ((left - 4) * high) as usize,
             "{name}: beside the photo the ground"
         );
         // The middle of the slide has the colour of the middle of the photo.
@@ -425,7 +482,7 @@ fn export_writes_the_slides_with_their_captions_as_numbered_jpegs_into_a_new_fol
             let at = ((y * p.width + x) * 3) as usize;
             [p.rgb[at], p.rgb[at + 1], p.rgb[at + 2]]
         };
-        let (a, b) = (middle(slide, 700, band / 2), middle(&photo, 80, 60));
+        let (a, b) = (middle(slide, 700, high / 2), middle(&photo, 80, 60));
         for (a, b) in a.iter().zip(b) {
             assert!(a.abs_diff(b) < 24, "{name}: {a} and {b}");
         }
