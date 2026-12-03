@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 
 PackageIdentifier: arosl.FastTagger
-PackageVersion: "0.1.1"
+PackageVersion: "0.1.2"
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -10,7 +10,7 @@ NestedInstallerFiles:
 Scope: user
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/arosl/FastTagger/releases/download/v0.1.1/fasttagger-0.1.1-windows-x64.zip
-  InstallerSha256: "158FE469AD6F861A657612A9D97A47427F994122D9FC698A1CF945E518443DDF"
+  InstallerUrl: https://github.com/arosl/FastTagger/releases/download/v0.1.2/fasttagger-0.1.2-windows-x64.zip
+  InstallerSha256: "04107CCACB346A3F72B83B158ABBCBB508532E8A031418659753C68C8B0BCE12"
 ManifestType: installer
 ManifestVersion: 1.10.0

@@ -1,7 +1,7 @@
 # Written by tools/package_brew.sh (SPEC.md §18.2): change that script, not this file.
 cask "fasttagger" do
-  version "0.1.1"
-  sha256 "bcbc5f21f8cf5e7df7a39766c0cd31d88f2ccc5ee6773e0ecc5a2633272f00f4"
+  version "0.1.2"
+  sha256 "2b96cad157d6a3ac1d1c2322c9f7f905e5aec1c6bc7e0c7e935149196fe9be15"
 
   url "https://github.com/arosl/FastTagger/releases/download/v#{version}/FastTagger-#{version}-macos.zip"
   name "FastTagger"
