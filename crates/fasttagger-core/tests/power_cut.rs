@@ -40,7 +40,8 @@ const STEPS: [Step; 7] = [
 /// One more place for a cut: the replaced photo has been removed, and that has reached the disk.
 /// FastTagger does not flush a removal; Windows writes it in its own time, which on exFAT was more
 /// than 20 seconds (on NTFS less). So this program flushes the folder of the photo after the
-/// removal, and then the power is cut: the state that the removal leaves, whenever it is written.
+/// removal, and the run flushes the volumes too (on exFAT the folder's flush did not write the
+/// removal); then the power is cut: the state that the removal leaves, whenever it is written.
 const LATER: &str = "ReplacedRemovedLater";
 
 /// From this step on the new photo and its folder have been forced to the disk: no power cut may

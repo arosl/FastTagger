@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
 /// The gate record (`acceptance/gates.json` of the development folder), whose evidence paths are
@@ -149,13 +149,38 @@ fn every_file_system_of_the_test_list_has_its_result() {
 /// What the gate record says of the power cuts is what their record says: every cut of the
 /// evidence file is counted, with the version of the photo that it left, and a place of a cut passes
 /// only when each of its cuts did. The claims that the removal of the replaced photo rests on are
-/// taken from that file, not from the text.
+/// taken from that file, not from the text. So for the cuts with the photos on NTFS, and so for those
+/// with the photos on exFAT, whose file also names the photo's file system and what chkdsk found on
+/// its volume at each cut.
 #[test]
 fn the_power_cuts_are_reported_as_they_were_recorded() {
     let Some(gates) = gate_record("the_power_cuts_are_reported_as_they_were_recorded") else {
         return;
     };
     let record = &gates["power_cuts"];
+    cuts_as_recorded(record);
+    let exfat = &record["exfat"];
+    let (heading, cuts) = cuts_as_recorded(exfat);
+    let column = |name: &str| heading.iter().position(|known| known == name).expect("the column");
+    let (filesystem, volume) = (column("filesystem"), column("volume"));
+    assert_eq!(exfat["photos_on"], "exFAT");
+    assert!(cuts.iter().all(|cut| cut[filesystem] == "exFAT"), "{cuts:?}");
+    let mut found: BTreeMap<&str, u64> = BTreeMap::new();
+    for cut in &cuts {
+        *found.entry(cut[volume].as_str()).or_default() += 1;
+    }
+    let reported: BTreeMap<&str, u64> = exfat["volume_checks"]
+        .as_object()
+        .expect("what chkdsk found")
+        .iter()
+        .map(|(word, count)| (word.as_str(), count.as_u64().expect("a count")))
+        .collect();
+    assert_eq!(reported, found);
+}
+
+/// Checks a record of power cuts against its evidence (the table of the cuts and the run's account
+/// of itself), and returns the table: its heading and its cuts.
+fn cuts_as_recorded(record: &serde_json::Value) -> (Vec<String>, Vec<Vec<String>>) {
     let revision = record["revision"].as_str().expect("the revision of the cuts");
     assert!(revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()));
     let evidence = record["evidence"].as_array().expect("the evidence");
@@ -171,9 +196,11 @@ fn the_power_cuts_are_reported_as_they_were_recorded() {
     );
 
     let table = std::fs::read_to_string(common::record_path(evidence[0].as_str().unwrap())).unwrap();
-    let mut lines = table.lines().map(|line| line.split('\t').collect::<Vec<&str>>());
+    let mut lines = table
+        .lines()
+        .map(|line| line.split('\t').map(str::to_string).collect::<Vec<String>>());
     let heading = lines.next().expect("the heading");
-    let column = |name: &str| heading.iter().position(|known| *known == name).expect("the column");
+    let column = |name: &str| heading.iter().position(|known| known == name).expect("the column");
     let (step, photo, aside, retained, result) = (
         column("step"),
         column("photo"),
@@ -181,13 +208,13 @@ fn the_power_cuts_are_reported_as_they_were_recorded() {
         column("retained_is_old"),
         column("result"),
     );
-    let cuts: Vec<Vec<&str>> = lines.collect();
+    let cuts: Vec<Vec<String>> = lines.collect();
     let places = record["cuts"].as_object().expect("the places of the cuts");
-    let recorded: BTreeSet<&str> = cuts.iter().map(|cut| cut[step]).collect();
+    let recorded: BTreeSet<&str> = cuts.iter().map(|cut| cut[step].as_str()).collect();
     let reported: BTreeSet<&str> = places.keys().map(String::as_str).collect();
     assert_eq!(reported, recorded);
     for (place, report) in places {
-        let of_it: Vec<&Vec<&str>> = cuts.iter().filter(|cut| cut[step] == place).collect();
+        let of_it: Vec<&Vec<String>> = cuts.iter().filter(|cut| cut[step] == *place).collect();
         assert_eq!(report["cuts"], of_it.len(), "{place}");
         assert!(of_it.iter().all(|cut| report["photo"] == cut[photo]), "{place}");
         let passed = of_it.iter().all(|cut| cut[result] == "PASS");
@@ -210,6 +237,7 @@ fn the_power_cuts_are_reported_as_they_were_recorded() {
     }
     let tests = &record["tests_of_the_removal"];
     assert!(common::record_path(tests["evidence"][0].as_str().unwrap()).is_file());
+    (heading, cuts)
 }
 
 /// What the gate record says of photos that other programs hold open, of access control lists

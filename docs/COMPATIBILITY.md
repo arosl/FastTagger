@@ -666,13 +666,18 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 ### Windows
 
 - A replace on Windows keeps the replaced photo next to the photo, as
-  `<name>.fasttagger-api-<transaction id>`. On NTFS, the write removes this file when the new photo
-  and the retained original are on the disk. The file stays in these conditions:
+  `<name>.fasttagger-api-<transaction id>`. On NTFS and exFAT, the write removes this file when the
+  new photo and the retained original are on the disk. The power of a test computer was cut during
+  writes on both file systems. The file stays in these conditions:
   - Another program holds it.
   - The retained original is missing.
   - FastTagger stopped at that moment.
-  - The folder is on another file system (exFAT, ReFS, a network share), or belongs to a
+  - The folder is on another file system (FAT32, ReFS, a network share), or belongs to a
     synchronization program. There, each write leaves one.
+
+  On exFAT, a file that has the bytes, the times and the flags of such a file, under its name, is
+  removed too. exFAT gives a file no number that stays after a rename, so FastTagger cannot tell
+  the two files apart. The retained original has the same bytes.
 
   The page **Retained Originals** shows these files as "Replaced photos". It removes them when you tell it to, under the same conditions. It never removes a file without a
   record, for example after a power cut. The photo grid does not show these files.
@@ -843,7 +848,8 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 - The page **Retained Originals** examines only the open folders. It lists other folders from the
   records. A batch is named by its age and its first photo, not by a date.
 - On Windows, the "Replaced photos" on that page have their own button. It works only while the
-  retained original of the same write is there. It is there only for a folder on a local NTFS disk.
+  retained original of the same write is there. It is there only for a folder on a local disk with
+  NTFS or exFAT.
 - If one of several open folders cannot be read, the status line names it, and the other folders
   show. A folder that you open in two ways (by itself and through a link) shows two times. A photo
   staged in both is a conflict at the write.

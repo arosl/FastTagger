@@ -288,7 +288,7 @@ fn the_photos_that_a_windows_replace_left_have_a_line_and_go_only_with_a_record(
         }
         // Away from Windows the line also says why such a file stays.
         let left = line(&window).map(|(name, detail, can_remove)| {
-            let why = ". FastTagger removes them only from a local NTFS disk of a computer with Windows, and this computer does not run Windows";
+            let why = ". FastTagger removes them only from a local disk with NTFS or exFAT of a computer with Windows, and this computer does not run Windows";
             (name, detail.strip_suffix(why).map_or(detail.clone(), str::to_string), can_remove)
         });
         assert_eq!(left, row("1 replaced photo", false));

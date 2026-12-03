@@ -5036,13 +5036,14 @@ fn a_rename_keeps_no_replaced_photo_and_a_file_with_such_a_name_is_never_removed
 // disposable files, and FastTagger must decide from what is on disk.
 
 /// Where an ordinary write on Windows leaves the photo that its replace kept (SPEC.md §9.4). On a
-/// disk of the machine with NTFS a committed write removes it: the tests' own folder is one, and so
-/// is the root of a sync that has no marks. On a network share, on exFAT and in a folder with the
-/// marks of a sync it stays: one full copy of the photo for each write. The Retained Originals page
-/// then says why, and offers no removal that would be refused.
+/// disk of the machine with NTFS or exFAT, the two file systems where the power was cut, a committed
+/// write removes it: the tests' own folder is one, and so are the root of a sync that has no marks
+/// and the exFAT volume of the test machine. On a network share and in a folder with the marks of a
+/// sync it stays: one full copy of the photo for each write. The Retained Originals page then says
+/// why, and offers no removal that would be refused.
 #[cfg(windows)]
 #[test]
-fn an_ordinary_write_removes_the_replaced_photo_only_on_the_machines_own_ntfs() {
+fn an_ordinary_write_removes_the_replaced_photo_only_on_the_machines_own_ntfs_and_exfat() {
     if !writes_here() {
         return;
     }
@@ -5063,7 +5064,7 @@ fn an_ordinary_write_removes_the_replaced_photo_only_on_the_machines_own_ntfs() 
         filesystem.shared.as_deref().unwrap_or("a disk of this computer"),
         found.len()
     ));
-    let goes = filesystem.kind == "NTFS" && filesystem.shared.is_none();
+    let goes = matches!(filesystem.kind.as_str(), "NTFS" | "exFAT") && filesystem.shared.is_none();
     assert!(
         goes || !on_own_disk,
         "the tests' own folder is on a disk with NTFS: {filesystem:?}"

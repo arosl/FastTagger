@@ -315,7 +315,7 @@ fn replaced_line(here: &Retained) -> Option<RetainedLine> {
     }
     if let Some(why) = &here.replaced_stay {
         detail.push_str(&format!(
-            ". FastTagger removes them only from a local NTFS disk of a computer with Windows, and {why}"
+            ". FastTagger removes them only from a local disk with NTFS or exFAT of a computer with Windows, and {why}"
         ));
     }
     Some(RetainedLine {
@@ -1217,7 +1217,7 @@ mod tests {
         // Where the file system keeps them, the line says why, and no "Remove" is offered that
         // would always be refused.
         let kept = Retained {
-            replaced_stay: Some("this folder is on a disk with exFAT".to_string()),
+            replaced_stay: Some("this folder is on a disk with FAT32".to_string()),
             ..some.clone()
         };
         assert!(removable_replaced(&kept).is_empty());
@@ -1226,7 +1226,7 @@ mod tests {
         assert!(!line.can_remove);
         assert!(
             line.detail.ends_with(
-                "without a record, never removed. FastTagger removes them only from a local NTFS disk of a computer with Windows, and this folder is on a disk with exFAT"
+                "without a record, never removed. FastTagger removes them only from a local disk with NTFS or exFAT of a computer with Windows, and this folder is on a disk with FAT32"
             ),
             "{}",
             line.detail
