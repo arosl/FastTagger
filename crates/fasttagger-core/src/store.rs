@@ -512,7 +512,9 @@ pub struct BackupRecord {
     /// `reserved` (the copy may not exist yet), `retained`, `restored`.
     pub state: String,
     pub created_ms: i64,
-    /// When the user asked to remove the copy; it is recorded before the file is removed. Such an
+    /// When the copy was given up: the user asked to remove it, the settings keep no copy after a
+    /// write, or a later write of the same revision took the copy of this failed one over (it then
+    /// has the record of that write). It is recorded before the file is removed or moved. Such an
     /// original is not offered for a restore any more, whether its file is gone yet or not.
     #[serde(default)]
     pub removed_ms: Option<i64>,
@@ -968,8 +970,8 @@ impl Store {
             .map_err(|e| Error::store("updating a retained original", &e))
     }
 
-    /// Records that a retained original is removed next (`Some`: when), or that its removal did
-    /// not happen (`None`).
+    /// Records that a retained original is removed next, or moved to a later write's place
+    /// (`Some`: when), or that this did not happen (`None`).
     ///
     /// The record of a removal is forced to the disk, and with it everything recorded before it
     /// (`synchronous=FULL` for this one commit: the log is written in order). Its file goes right

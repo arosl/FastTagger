@@ -430,6 +430,10 @@ pub enum Step {
     /// attributes. An error here is no interruption: it stands for the error of that call, and the
     /// transaction goes on as after it. Not in [`Step::ALL`].
     BackupAttributesCall,
+    /// The record of the copy that a failed transaction of the photo retained says that it is given
+    /// up; the copy is still in its place, and this transaction takes it next ([`taken_over`]). Not in
+    /// [`Step::ALL`]: only a photo with such a copy comes here.
+    TakeoverRecorded,
     /// The retained copy of what is being replaced exists, flushed and verified.
     BackupCreated,
     /// The journal says `COMMITTING`.
@@ -1724,9 +1728,21 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     // replaced is the one that is retained, and the photo is not read for the copy again. The copy
     // is read back, and then given the photo's attributes. A new copy that reads back whole has no
     // record until the journal's `COMMITTING`: where the transaction ends before that, the copy gets
-    // its record then ([`Transaction::end_with`]).
-    let mut whole = false;
-    let retained = if new_copy {
+    // its record then ([`Transaction::end_with`]). The copy that a failed transaction of the photo
+    // retained of this revision is taken over into that place in its stead, where it can be
+    // ([`taken_over`]): from there on it is this transaction's new copy in every respect.
+    let taken = if new_copy {
+        match taken_over(ctx, tx.protection, &tx.record.id, photo, &backup) {
+            Ok(taken) => taken,
+            Err(e) => return tx.interrupted(e),
+        }
+    } else {
+        false
+    };
+    let mut whole = taken;
+    let retained = if taken {
+        Ok((backup.sha256.clone(), backup.size))
+    } else if new_copy {
         retain(ctx, tx.protection, backup_dir, &backup_path, source_bytes).and_then(|copy| {
             whole = copy.0 == source.sha256;
             ctx.at(Step::BackupAttributesCall)
@@ -2233,6 +2249,113 @@ fn retained_again(ctx: &CommitContext<'_>, photo: &Path, id: &str, backup: &Back
         backup_path: recorded.backup_path,
         created_ms: recorded.created_ms,
         ..backup.clone()
+    })
+}
+
+/// Takes the copy that a failed transaction of the photo retained ([`failed_copy`]) over as the
+/// new copy of this transaction (`own`), in the place that it reserved for one (`backup`), instead
+/// of making another (SPEC.md §8.8: one revision of a photo has one retained copy, however often its
+/// writes fail after the copy is made). True when the copy is in that place now: the transaction then
+/// goes on as after a new copy of its own, and the copy gets its record with the journal's
+/// `COMMITTING`, or at the end of the transaction where that comes first ([`Transaction::end_with`]).
+///
+/// The earlier record gives the copy up before the file leaves its place, and that is forced to the
+/// disk ([`Store::set_backup_removed`]), as before a removal: an interruption then leaves a copy that
+/// no record offers for a restore, which the user removes in Retained Originals, and never a record
+/// that offers a copy which is gone. The place that the copy goes to is recorded already (the
+/// journal's `PREPARED`), and the rename never overwrites a file. Where the rename fails, the copy
+/// stays where it was, with its record as before, and a new copy is made as always; so too on a
+/// drive where FastTagger leaves its leftovers ([`fsops::leftovers_stay`]). An error is an
+/// interruption ([`CommitContext::at`]).
+fn taken_over(
+    ctx: &CommitContext<'_>,
+    protection: Protection,
+    own: &str,
+    photo: &Path,
+    backup: &BackupRecord,
+) -> Result<bool> {
+    let Some(earlier) = failed_copy(ctx, own, photo, backup) else {
+        return Ok(false);
+    };
+    // Where FastTagger leaves its leftovers (a drive without a journal that may need a check), the
+    // copy does not move: after a power cut, the entry that it left could be back on the clusters of
+    // the copy, and its removal would free them.
+    if !matches!(photo.parent().map(fsops::leftovers_stay), Some(Ok(None))) {
+        return Ok(false);
+    }
+    let (from, to) = (Path::new(&earlier.backup_path), Path::new(&backup.backup_path));
+    let (Some(from_dir), Some(to_dir)) = (from.parent(), to.parent()) else {
+        return Ok(false);
+    };
+    if work_dir_in(ctx, to_dir, protection).is_err()
+        || ctx.store.set_backup_removed(&earlier.id, Some(now_ms())).is_err()
+    {
+        return Ok(false);
+    }
+    ctx.at(Step::TakeoverRecorded)?;
+    if fsops::rename_new(from, to).is_err() {
+        // Still there, it is retained as before. Where it is not, its record does not offer it.
+        if matches!(fsops::identity(from), Ok(Some(_))) {
+            let _ = ctx.store.set_backup_removed(&earlier.id, None);
+        }
+        return Ok(false);
+    }
+    // The entry that the copy left is on the disk before the copy is used: where the file system
+    // keeps no journal, no second entry then leads to its clusters after a power cut. The folder it
+    // went to is synced with the copy's as always.
+    fsops::sync_dir(from_dir);
+    // A batch that has ended leaves no empty folder behind, as after the removal of its last copy.
+    if from_dir != to_dir && matches!(ctx.store.batch(&earlier.batch_id), Ok(Some(batch)) if batch.finished) {
+        let _ = fsops::remove_own_dir(from_dir);
+    }
+    Ok(true)
+}
+
+/// The copy that a failed transaction of the photo retained and that is still what a new copy for
+/// `backup` would be: recorded for this photo and this revision, of a transaction that ended
+/// `FAILED` (one that left the photo as it was, so recovery needs nothing of it), of no finished
+/// write, never offered for a restore, not given up, next to the photo where `backup` will be, in
+/// its place with the recorded content, read whole again ([`retained_copy`]), and with the photo's
+/// attributes of now, compared as the confirmation compares them. Nothing else of the photo may be
+/// open or wait for a review but this transaction (`own`): cleanup "can't remove evidence that an
+/// unresolved transaction needs" (SPEC.md §8.8), and the copy leaves its record. The latest such
+/// copy, where there are several. Nothing is changed here; `None` where any of it does not hold or
+/// cannot be found out.
+fn failed_copy(ctx: &CommitContext<'_>, own: &str, photo: &Path, backup: &BackupRecord) -> Option<BackupRecord> {
+    let recorded = ctx
+        .store
+        .backups_of_photo(std::slice::from_ref(&backup.original_path))
+        .ok()?;
+    let mut candidates: Vec<BackupRecord> = recorded
+        .into_iter()
+        .filter(|found| found.sha256 == backup.sha256 && found.committed_sha256.is_none() && found.state == "reserved")
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let unsettled = Unsettled::load(ctx.store, None).ok()?;
+    let key = fsops::lock_key(photo).ok()?;
+    let others = unsettled.records.iter().filter(|record| record.id != own);
+    let open = others.clone().any(|record| {
+        record.path == backup.original_path || fsops::lock_key(Path::new(&record.path)).is_ok_and(|other| other == key)
+    });
+    if open {
+        return None;
+    }
+    let originals = Path::new(&backup.backup_path).parent()?.parent()?;
+    candidates.reverse();
+    candidates.into_iter().find(|found| {
+        let named = others.clone().any(|record| {
+            record.backup_id.as_ref() == Some(&found.id) || record.restores_backup.as_ref() == Some(&found.id)
+        });
+        let failed =
+            matches!(ctx.store.transaction(&found.transaction_id), Ok(Some(record)) if record.state == TxState::Failed);
+        !named
+            && failed
+            && retained_in(found).and_then(Path::parent) == Some(originals)
+            && matches!(retained_copy(found), Ok(Ok(_)))
+            && fsops::attribute_differences(photo, Path::new(&found.backup_path), Modified::Kept)
+                .is_ok_and(|differences| differences.is_empty())
     })
 }
 
@@ -3757,8 +3880,9 @@ pub struct RetainedCopy {
     pub needed: bool,
     /// The photo is not there any more: this may be the only copy that is left of it.
     pub photo_missing: bool,
-    /// The user asked to remove it, and the removal was interrupted. It is not offered for a
-    /// restore any more, and nothing but another request removes it.
+    /// Its record gave it up, and what was to follow was interrupted: the removal that the user
+    /// asked for, or the move into the place of a later write that took it over ([`taken_over`]).
+    /// It is not offered for a restore any more, and nothing but another request removes it.
     pub removal_interrupted: bool,
 }
 

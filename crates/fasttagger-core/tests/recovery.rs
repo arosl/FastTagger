@@ -8374,6 +8374,306 @@ fn a_write_that_fails_at_verification_retains_no_copy_and_the_write_after_it_ret
     assert_eq!(read(&photo), original);
 }
 
+/// A fault that refuses the replace call of the first `refusals` transactions with an error that
+/// is not made anew: each of those writes fails after its copy was retained, with the photo as it
+/// was.
+fn replace_refused(refusals: usize) -> Fault {
+    let count = AtomicUsize::new(0);
+    Box::new(move |at| {
+        if at == Step::ReplaceCall && count.fetch_add(1, Ordering::SeqCst) < refusals {
+            return Err(Error::new(ErrorKind::Io, "refused by the test"));
+        }
+        Ok(())
+    })
+}
+
+/// The batches of the retained copies next to the photos of a lab, each with its number of copies.
+fn batches_of_copies(lab: &Lab) -> Vec<(String, usize)> {
+    let found = retained(lab);
+    assert!(found.unrecorded.is_empty(), "{found:?}");
+    found
+        .batches
+        .iter()
+        .map(|batch| (batch.batch_id.clone(), batch.copies.len()))
+        .collect()
+}
+
+/// Next to the photos of a lab there is one retained copy in each of these batches, with its record,
+/// and no other copy and no other folder of copies.
+fn expect_one_copy_in_each(lab: &Lab, batches: &[String], what: &str) {
+    let mut found = batches_of_copies(lab);
+    found.sort();
+    let mut expected: Vec<(String, usize)> = batches.iter().map(|batch| (batch.clone(), 1)).collect();
+    expected.sort();
+    assert_eq!(found, expected, "{what}");
+    let originals = originals_of(lab);
+    assert_eq!(files_under(&originals).len(), batches.len(), "{what}");
+    let mut folders = names(&originals);
+    folders.sort();
+    let mut expected: Vec<String> = batches.to_vec();
+    expected.sort();
+    assert_eq!(folders, expected, "{what}");
+}
+
+/// Whether a retained copy next to the photos of a lab may move to a later write: not on a drive
+/// where FastTagger leaves its leftovers (FAT and exFAT where the system does not say that the drive
+/// was checked, SPEC.md §8.8). There each write makes a copy of its own.
+fn copies_move(lab: &Lab) -> bool {
+    matches!(fasttagger_core::fsops::leftovers_stay(&lab.photos()), Ok(None))
+}
+
+/// SPEC.md §8.8 "Retained originals", §9.4 "Commit": a write that fails after its copy was made,
+/// with the photo as it was, keeps that copy under its batch. The next write of the photo, still of
+/// that revision, takes the copy over as its own and makes no other: one revision has one copy. Two
+/// failed writes and one that succeeds leave one copy, under the batch of the last write, and its
+/// restore gives the photo back as it was. The batch that gave its copy up leaves no folder behind.
+/// On a drive where FastTagger leaves its leftovers, each write keeps a copy of its own.
+#[test]
+fn failed_writes_after_the_copy_and_a_write_that_succeeds_leave_one_copy_that_restores() {
+    if !writes_here() {
+        return;
+    }
+    let Scene {
+        mut lab,
+        photo,
+        original,
+    } = scene();
+    let moves = copies_move(&lab);
+    const FAILURES: usize = 2;
+    lab.engine.set_fault(Some(replace_refused(FAILURES)));
+    lab.stage(&photo, "+++new");
+    let mut batches = Vec::new();
+    for failure in 1..=FAILURES {
+        let report = lab.write();
+        assert_eq!(report.files.len(), 1);
+        let outcome = &report.files[0].1;
+        assert!(matches!(outcome, FileOutcome::Failed(_)), "{failure}: {outcome:?}");
+        assert_eq!(read(&photo), original, "{failure}");
+        assert_eq!(lab.engine.pending().unwrap().len(), 1, "{failure}: the edit stays");
+        // One copy, under the batch of the write that failed last; or one for each.
+        if moves {
+            batches = vec![report.batch_id.clone()];
+        } else {
+            batches.push(report.batch_id.clone());
+        }
+        expect_one_copy_in_each(&lab, &batches, &format!("{failure}"));
+        assert!(copies(&lab).iter().all(|copy| !copy.removal_interrupted), "{failure}");
+    }
+    // Each failed write had a record of the copy, and each but the last one gave it up: no record
+    // offers a copy that is not in its place, and the copy is counted once.
+    let store = lab.engine.store();
+    assert_eq!(store.backup_paths().unwrap().len(), FAILURES);
+    assert_eq!(store.backup_sizes().unwrap().len(), batches.len());
+
+    let report = lab.write();
+    let outcome = &report.files[0].1;
+    assert!(is_committed(outcome), "{outcome:?}");
+    assert_eq!(lab.keywords(&photo), "old; new;");
+    let backup = backup_of_outcome(&lab, outcome);
+    assert_eq!(backup.batch_id, report.batch_id);
+    if moves {
+        batches.clear();
+    }
+    batches.push(report.batch_id.clone());
+    let store = lab.engine.store();
+    assert_eq!(store.backup_paths().unwrap().len(), FAILURES + 1);
+    assert_eq!(store.backup_sizes().unwrap().len(), batches.len());
+    assert!(store.backup_sizes().unwrap().contains(&(
+        backup.original_path.clone(),
+        backup.batch_id.clone(),
+        backup.size
+    )));
+    expect_one_copy_in_each(&lab, &batches, "after the commit");
+    assert!(staging_folders(&lab.photos()).is_empty());
+    lab.engine.set_fault(None);
+    assert_eq!(lab.engine.restore_last_write(&photo).unwrap().restored(), 1);
+    assert_eq!(read(&photo), original);
+    assert_eq!(modified(&photo), long_ago());
+}
+
+/// SPEC.md §8.8: the copy of a failed write is taken over only while it is what a new copy would
+/// be. Where it changed, or the photo got another modification time (its copy must have the
+/// photo's attributes of right before the write), the next write makes a copy of its own, and the
+/// copy of the failed write stays under its batch, with its record. With the setting that keeps no
+/// copy after a write, the copy that is taken over goes with the commit: nothing is left.
+#[test]
+fn the_copy_of_a_failed_write_is_taken_over_only_while_it_is_what_a_new_copy_would_be() {
+    if !writes_here() {
+        return;
+    }
+    struct Case {
+        what: &'static str,
+        /// Made after the failed write, to the photo and to the copy of the failed write.
+        change: fn(&Path, &Path),
+        keep: bool,
+        /// The copies after the write that succeeds.
+        left: usize,
+        /// The modification time that the restore gives the photo, where there is a copy to restore.
+        time: SystemTime,
+    }
+    let cases = [
+        Case {
+            what: "nothing changed",
+            change: |_, _| {},
+            keep: true,
+            left: 1,
+            time: long_ago(),
+        },
+        Case {
+            what: "the copy changed, its time did not",
+            change: |_, copy| {
+                let time = modified(copy);
+                let mut bytes = read(copy);
+                let last = bytes.len() - 1;
+                bytes[last] ^= 0xff;
+                std::fs::write(copy, bytes).unwrap();
+                set_modified(copy, time);
+            },
+            keep: true,
+            left: 2,
+            time: long_ago(),
+        },
+        Case {
+            what: "the photo got another modification time",
+            change: |photo, _| set_modified(photo, long_ago() + Duration::from_secs(86_400)),
+            keep: true,
+            left: 2,
+            time: long_ago() + Duration::from_secs(86_400),
+        },
+        Case {
+            what: "the setting keeps no copy after a write",
+            change: |_, _| {},
+            keep: false,
+            left: 0,
+            time: long_ago(),
+        },
+    ];
+    for Case {
+        what,
+        change,
+        keep,
+        left,
+        time,
+    } in cases
+    {
+        let Scene {
+            mut lab,
+            photo,
+            original,
+        } = scene();
+        keep_originals(&mut lab, keep);
+        let originals = originals_of(&lab);
+        lab.engine.set_fault(Some(replace_refused(1)));
+        lab.stage(&photo, "+++new");
+        let failed = lab.write();
+        assert!(
+            matches!(failed.files[0].1, FileOutcome::Failed(_)),
+            "{what}: {failed:?}"
+        );
+        let copy = files_under(&originals);
+        assert_eq!(copy.len(), 1, "{what}: {copy:?}");
+        change(&photo, &copy[0].0);
+
+        let outcome = write_one(&lab);
+        assert!(is_committed(&outcome), "{what}: {outcome:?}");
+        assert_eq!(lab.keywords(&photo), "old; new;", "{what}");
+        // Where copies do not move, the failed write keeps its copy in every case.
+        let taken = left < 2 && copies_move(&lab);
+        let left = if taken || left == 2 { left } else { left + 1 };
+        let on_disk = if originals.exists() {
+            files_under(&originals).len()
+        } else {
+            0
+        };
+        assert_eq!(on_disk, left, "{what}");
+        let batches = batches_of_copies(&lab);
+        assert_eq!(
+            batches.iter().map(|(_, n)| n).sum::<usize>(),
+            left,
+            "{what}: {batches:?}"
+        );
+        if !taken {
+            // The failed write keeps its own.
+            assert!(batches.contains(&(failed.batch_id.clone(), 1)), "{what}: {batches:?}");
+        }
+        lab.engine.set_fault(None);
+        if !keep {
+            assert_eq!(originals.exists(), left > 0, "{what}");
+            assert!(lab.engine.restore_last_write(&photo).is_err(), "{what}");
+            continue;
+        }
+        assert_eq!(lab.engine.restore_last_write(&photo).unwrap().restored(), 1, "{what}");
+        assert_eq!(read(&photo), original, "{what}");
+        assert_eq!(modified(&photo), time, "{what}");
+    }
+}
+
+/// SPEC.md §8.2, §8.8: a write that is killed while it takes over the copy of a failed write leaves
+/// the photo as it was and the copy intact. Killed after the record of the failed write gave the copy
+/// up and before the copy moved, the copy stays in its place, offered for no restore, and the user
+/// can have it removed; the next write makes a copy of its own. Killed after the copy moved, the
+/// recovery records it for the killed write, and the next write takes it over again: one copy.
+#[test]
+fn a_write_killed_while_it_takes_over_the_copy_of_a_failed_write_leaves_the_copy() {
+    if !writes_here() {
+        return;
+    }
+    for (step, left) in [(Step::TakeoverRecorded, 2), (Step::BackupCreated, 1)] {
+        let Scene {
+            mut lab,
+            photo,
+            original,
+        } = scene();
+        if !copies_move(&lab) {
+            common::report("RECOVERY NOT_RUN: a write killed while it takes over a copy (copies do not move here)");
+            return;
+        }
+        let originals = originals_of(&lab);
+        lab.engine.set_fault(Some(replace_refused(1)));
+        lab.stage(&photo, "+++new");
+        assert!(matches!(write_one(&lab), FileOutcome::Failed(_)), "{step:?}");
+        lab.engine.set_fault(None);
+        let copy = files_under(&originals);
+        assert_eq!(copy.len(), 1, "{step:?}: {copy:?}");
+        let copy = (copy[0].0.clone(), read(&copy[0].0));
+
+        let dir = lab.shut_down();
+        let mut other = Other::start(&dir, "write", step);
+        other.wait_for(&format!("AT {step:?}"));
+        other.kill();
+        let lab = Lab::reopen(dir);
+        lab.engine.recover().unwrap();
+        assert_eq!(read(&photo), original, "{step:?}");
+        assert_eq!(lab.engine.pending().unwrap().len(), 1, "{step:?}: the edit stays");
+        let found = files_under(&originals);
+        assert_eq!(found.len(), 1, "{step:?}: {found:?}");
+        assert_eq!(read(&found[0].0), copy.1, "{step:?}");
+        let listed = copies(&lab);
+        assert_eq!(listed.len(), 1, "{step:?}: {listed:?}");
+        assert!(retained(&lab).unrecorded.is_empty(), "{step:?}");
+        let moved = found[0].0 != copy.0;
+        assert_eq!(
+            (moved, listed[0].removal_interrupted),
+            (step != Step::TakeoverRecorded, step == Step::TakeoverRecorded),
+            "{step:?}: {listed:?}"
+        );
+
+        assert!(is_committed(&write_one(&lab)), "{step:?}");
+        assert_eq!(lab.keywords(&photo), "old; new;", "{step:?}");
+        assert_eq!(files_under(&originals).len(), left, "{step:?}");
+        assert_eq!(lab.engine.restore_last_write(&photo).unwrap().restored(), 1, "{step:?}");
+        assert_eq!(read(&photo), original, "{step:?}");
+        // What the interrupted takeover left, the user removes.
+        let interrupted: Vec<String> = copies(&lab)
+            .into_iter()
+            .filter(|copy| copy.removal_interrupted)
+            .map(|copy| copy.backup_id)
+            .collect();
+        assert_eq!(interrupted.len(), left - 1, "{step:?}");
+        assert_eq!(remove(&lab, &interrupted).removed, interrupted.len(), "{step:?}");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The setting that keeps a copy of each original after a write (SPEC.md §8.8)
 
@@ -8554,7 +8854,8 @@ fn settings_of_an_earlier_version_read_as_off_and_a_later_choice_stays() {
 }
 
 /// A write that fails after its copy was made keeps the copy, whatever the setting says: here the
-/// system refuses the replace. The next write, which commits, keeps none.
+/// system refuses the replace. The next write, which commits, takes that copy over as its own
+/// (SPEC.md §8.8), and keeps none: nothing is left.
 #[test]
 fn a_write_that_fails_after_its_copy_keeps_the_copy_with_the_setting_off() {
     if !writes_here() {
@@ -8592,12 +8893,25 @@ fn a_write_that_fails_after_its_copy_keeps_the_copy_with_the_setting_off() {
     let outcome = write_one(&lab);
     assert!(is_committed(&outcome), "{outcome:?}");
     assert_eq!(lab.keywords(&photo), "old; new;");
-    assert_eq!(
-        files_under(&originals),
-        kept,
-        "only the copy of the failed write is there"
-    );
-    assert_eq!(copies(&lab), listed);
+    // The setting removes the committed write's own copy alone: with no copy left, the one of the
+    // failed write was that copy. Both records say that they gave it up. Where copies do not move,
+    // the failed write's copy stays, as before.
+    let backup = backup_of_outcome(&lab, &outcome);
+    let failed = lab.engine.store().backup(&listed[0].backup_id).unwrap().unwrap();
+    assert!(backup.id != failed.id && backup.batch_id != failed.batch_id);
+    assert!(backup.removed_ms.is_some(), "{backup:?}");
+    if !copies_move(&lab) {
+        assert_eq!(
+            files_under(&originals),
+            kept,
+            "only the copy of the failed write is there"
+        );
+        assert_eq!(copies(&lab), listed);
+        return;
+    }
+    assert!(failed.removed_ms.is_some(), "{failed:?}");
+    assert!(!originals.exists(), "{:?}", files_under(&originals));
+    assert!(copies(&lab).is_empty());
 }
 
 /// A write with the setting off that is interrupted between its replace and the removal of its

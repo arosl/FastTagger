@@ -796,6 +796,29 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
     value is the user's. The same holds for the settings file of portable use (§15). Copies that
     such a version kept stay until the user removes them in Retained Originals.
   - Other retention policies are later work.
+- **The next write of the same revision takes the copy of a failed write.** A write or a restore
+  that fails after its copy was made, with the photo as it was, keeps that copy under its batch.
+  The next write or restore of that photo, while the photo is still that revision, takes the copy
+  over as its own retained original and makes no other copy. It takes the copy only while the copy
+  is still what a new copy would be:
+  - it is recorded for this photo and this revision, by a transaction that ended failed, and was
+    never offered for a restore,
+  - its content, read whole again, is the recorded one, and it has the photo's attributes of now,
+  - nothing else of the photo is open or waits for a review.
+
+  The copy moves to the new batch. The record of the failed transaction gives the copy up first,
+  and that record is forced to the disk before the copy moves, as before a removal. Then a rename
+  that never overwrites a file moves the copy to the place that the new transaction recorded
+  before. An interruption leaves the copy in one of the two places, and never a record that offers
+  a copy which is gone. Where the move fails, the copy stays where it was, and the new transaction
+  makes a copy of its own. From then on the copy is the new transaction's copy: with the setting
+  off, it goes once that write's commit is durable.
+  - Reason: otherwise each failed write leaves one more full-size copy of the same revision. So one
+    revision of a photo has one copy, no copy that differs is removed, and the peak-space estimate
+    stays true.
+  - On a drive where FastTagger leaves its leftovers (below), the copy doesn't move, and each write
+    makes a copy of its own. Reason: after a power cut, the entry that the moved copy left can lead
+    to the clusters of the copy, and the removal of that entry would free them.
 - **FastTagger's own folder next to the photos goes when nothing is left in it**, with its staging
   folder and its folders of retained originals: at the end of a write, and when the user removes
   the last retained originals there. So with the setting off, committed writes leave the photos'
