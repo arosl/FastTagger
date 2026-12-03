@@ -151,15 +151,23 @@ fn every_file_system_of_the_test_list_has_its_result() {
 /// only when each of its cuts did. The claims that the removal of the replaced photo rests on are
 /// taken from that file, not from the text. So for the cuts with the photos on NTFS, and so for those
 /// with the photos on exFAT, whose file also names the photo's file system and what chkdsk found on
-/// its volume at each cut.
+/// its volume at each cut. And so for the cuts after the change that removes the staging folder
+/// right after the replace (on exFAT and on FAT32), whose file also says what the clean-up of
+/// leftovers did at each cut, with its control and the run of the recovery suite.
 #[test]
 fn the_power_cuts_are_reported_as_they_were_recorded() {
     let Some(gates) = gate_record("the_power_cuts_are_reported_as_they_were_recorded") else {
         return;
     };
     let record = &gates["power_cuts"];
+    let removal_tested = |record: &serde_json::Value| {
+        let tests = &record["tests_of_the_removal"];
+        assert!(common::record_path(tests["evidence"][0].as_str().unwrap()).is_file());
+    };
     cuts_as_recorded(record);
+    removal_tested(record);
     let exfat = &record["exfat"];
+    removal_tested(exfat);
     let (heading, cuts) = cuts_as_recorded(exfat);
     let column = |name: &str| heading.iter().position(|known| known == name).expect("the column");
     let (filesystem, volume) = (column("filesystem"), column("volume"));
@@ -176,6 +184,94 @@ fn the_power_cuts_are_reported_as_they_were_recorded() {
         .map(|(word, count)| (word.as_str(), count.as_u64().expect("a count")))
         .collect();
     assert_eq!(reported, found);
+
+    // After the change: what chkdsk found and what the clean-up did, counted over the cuts that were
+    // made. Each of them has both words of the clean-up, which the table has only where the photo
+    // was unchanged after the fill.
+    let staging = &record["exfat_staging"];
+    for (run, file_system) in [(staging, "exFAT"), (&staging["fat32"], "FAT32")] {
+        let (heading, cuts) = cuts_as_recorded(run);
+        assert_eq!(run["photos_on"], file_system);
+        let column = |name: &str| heading.iter().position(|known| known == name).expect("the column");
+        let made: Vec<&Vec<String>> = cuts.iter().filter(|cut| cut[column("result")] != "NOT_RUN").collect();
+        assert!(
+            made.iter().all(|cut| cut[column("filesystem")] == file_system),
+            "{made:?}"
+        );
+        for (said, name) in [
+            ("volume_checks", "volume"),
+            ("clean_ups", "cleanup"),
+            ("clean_ups_after_the_repair", "cleanup_repaired"),
+        ] {
+            let mut found: BTreeMap<&str, u64> = BTreeMap::new();
+            for cut in &made {
+                assert!(!cut[column(name)].is_empty(), "{name}: {cut:?}");
+                *found.entry(cut[column(name)].as_str()).or_default() += 1;
+            }
+            let reported: BTreeMap<&str, u64> = run[said]
+                .as_object()
+                .expect(said)
+                .iter()
+                .map(|(word, count)| (word.as_str(), count.as_u64().expect("a count")))
+                .collect();
+            assert_eq!(reported, found, "{said}");
+        }
+    }
+    // The control: the check fails where a clean-up frees the photo's clusters.
+    let control = &staging["control"];
+    let evidence = control["evidence"].as_array().expect("the evidence of the control");
+    let said = std::fs::read_to_string(common::record_path(evidence[1].as_str().unwrap())).unwrap();
+    let revision = control["revision"].as_str().expect("the revision of the control");
+    assert!(said.contains(&format!("revision: {revision}\n")), "{said}");
+    assert!(said.contains("the photo changed when its volume was filled after the clean-up"));
+    let table = std::fs::read_to_string(common::record_path(evidence[0].as_str().unwrap())).unwrap();
+    let results: BTreeMap<&str, &str> = table
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').collect::<Vec<&str>>())
+        .map(|cut| (cut[0], cut[9]))
+        .collect();
+    let reported: BTreeMap<&str, &str> = control["cuts"]
+        .as_object()
+        .expect("the cuts of the control")
+        .iter()
+        .map(|(step, report)| (step.as_str(), report["result"].as_str().expect("a result")))
+        .collect();
+    assert_eq!(reported, results);
+    assert_eq!(results["CommittedRecorded"], "FAIL");
+    // The recovery suite: every program passed but the one on the share, where only the three tests
+    // that fail there without this change failed.
+    let tests = &staging["tests_of_the_change"];
+    let summary = std::fs::read_to_string(common::record_path(tests["evidence"][1].as_str().unwrap())).unwrap();
+    let failed: Vec<&str> = summary
+        .lines()
+        .skip(1)
+        .filter(|line| line.split('\t').nth(1) != Some("0"))
+        .collect();
+    assert_eq!(failed.len(), 1, "{summary}");
+    assert!(
+        failed[0].starts_with("fasttagger-core.test.recovery-on-share") && failed[0].split('\t').nth(4) == Some("3")
+    );
+    let log = std::fs::read_to_string(common::record_path(tests["evidence"][0].as_str().unwrap())).unwrap();
+    let failures: BTreeSet<&str> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
+        .collect();
+    assert_eq!(
+        failures,
+        BTreeSet::from([
+            "a_committed_write_keeps_its_copy_of_the_original_only_where_the_setting_says_so",
+            "a_write_that_fails_after_its_copy_keeps_the_copy_with_the_setting_off",
+            "a_write_without_a_kept_copy_that_is_interrupted_after_its_replace_recovers_as_with_one",
+        ])
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|line| line
+                .contains("a_prepared_file_still_in_its_staging_folder_after_the_replace_stays_there ... ok"))
+            .count(),
+        5
+    );
 }
 
 /// Checks a record of power cuts against its evidence (the table of the cuts and the run's account
@@ -216,6 +312,12 @@ fn cuts_as_recorded(record: &serde_json::Value) -> (Vec<String>, Vec<Vec<String>
     for (place, report) in places {
         let of_it: Vec<&Vec<String>> = cuts.iter().filter(|cut| cut[step] == *place).collect();
         assert_eq!(report["cuts"], of_it.len(), "{place}");
+        // A step that no cut reached says so, and nothing of a photo.
+        if of_it.iter().all(|cut| cut[result] == "NOT_RUN") {
+            assert_eq!(report["result"], "NOT_RUN", "{place}");
+            assert!(report.get("photo").is_none(), "{place}");
+            continue;
+        }
         assert!(of_it.iter().all(|cut| report["photo"] == cut[photo]), "{place}");
         let passed = of_it.iter().all(|cut| cut[result] == "PASS");
         assert_eq!(report["result"] == "PASS", passed, "{place}");
@@ -228,7 +330,9 @@ fn cuts_as_recorded(record: &serde_json::Value) -> (Vec<String>, Vec<Vec<String>
     }
     // The control: without a flush the replace was lost. And the state that the removal leaves.
     assert_eq!(places["Replaced"]["photo"], "Old");
-    let later = cuts.iter().filter(|cut| cut[step] == "ReplacedRemovedLater");
+    let later = cuts
+        .iter()
+        .filter(|cut| cut[step] == "ReplacedRemovedLater" && cut[result] != "NOT_RUN");
     assert!(
         later
             .into_iter()
@@ -238,8 +342,6 @@ fn cuts_as_recorded(record: &serde_json::Value) -> (Vec<String>, Vec<Vec<String>
         assert_eq!(other["result"], "NOT_RUN");
         assert!(other["reason"].is_string() && other["what"].is_string());
     }
-    let tests = &record["tests_of_the_removal"];
-    assert!(common::record_path(tests["evidence"][0].as_str().unwrap()).is_file());
     (heading, cuts)
 }
 
