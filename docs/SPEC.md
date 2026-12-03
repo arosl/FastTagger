@@ -776,8 +776,9 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
 - **A setting decides whether a committed write keeps its copy** ("Keep a copy of each original
   after a write"; **on by default**). With it on, nothing removes a retained original automatically.
   With it off, the copy of a committed write is removed once the commit is durable: the journal
-  says `COMMITTED`, the photo was verified, and the photo and its folder were forced to the disk.
-  The record of the removal is forced to the disk before the file goes.
+  says `COMMITTED`, the photo was verified, and the photo and its folder were forced to the disk
+  (the folder as far as its file system can do it, §9.4). The record of the removal is forced to
+  the disk before the file goes.
   - The setting never removes a copy that a failed, interrupted or unsettled transaction holds
     (recovery needs it), nor the copy of a restore (§9.7) or of a write that recovery finishes.
     Copies made while the setting was on stay.
@@ -788,6 +789,11 @@ It is one explicit state machine in `commit.rs`, not a framework. It also covers
     would otherwise remove each batch by hand. The safety of the write doesn't depend on keeping
     them after the commit.
   - Other retention policies are later work.
+- **FastTagger's own folder next to the photos goes when nothing is left in it**, with its staging
+  folder and its folders of retained originals: at the end of a write, and when the user removes
+  the last retained originals there. So with the setting off, committed writes leave the photos'
+  folder as it was, but for the photos. With it on, the folder holds only the retained originals.
+  A transaction that is unfinished or failed keeps what recovery needs.
 - Before a batch, FastTagger shows a **conservative estimate of the peak space** (retained backups,
   prepared files in flight and a safety margin) beside the space available, and whether verified
   copy-on-write cloning is available. Backups are full copies unless the file system can clone
@@ -909,10 +915,20 @@ file-system metadata.
     - With `NULL`, error 1176 can leave the original deleted. With a backup path, the original
       survives under one of the two names.
     - FastTagger's own verified retained original stays the backup that restores use. The API
-      backup is extra recovery evidence, not part of the user's version history. It may be deleted
-      **only where the qualified file-system procedure shows that removing it can't leave the photo
-      unrecoverable after a power cut**; a successful return of `ReplaceFileW` and a readback of the
-      content alone don't show that. Otherwise it is kept.
+      backup is extra recovery evidence, not part of the user's version history. **A committed
+      write removes it, on every file system**, once the replace is durable: the photo is verified,
+      the photo and its folder are forced to the disk, and the verified retained original is still
+      there, unchanged, and forced to the disk too. A folder is forced to the disk as far as its
+      file system can do it: a share may not sync folders, and there the files are what is forced.
+      The journal records the removal before the file goes. A successful return of `ReplaceFileW`
+      and a readback of the content alone are not enough. What can't be established keeps it
+      (another program holds it, the retained original is missing or differs, a flush fails); the
+      user can then remove it in Retained Originals (§8.8), under the same conditions.
+    - Reason: in normal use a committed write leaves no file of FastTagger's beside the photos.
+      Kept, the API backups pile up, one full copy of the photo for each write. The photo stays
+      recoverable at every point by the order of the steps: the copy is verified, the photo is
+      replaced, the replace is durable, the API backup goes, and then, with the setting of §8.8
+      off, the copy goes.
     - After **every** outcome (success, 1175, 1176, 1177), inspect the destination, the prepared
       file, the retained backup and the API backup before deciding. Never reuse a prepared file that
       may be modified.
@@ -1574,7 +1590,9 @@ binary, JSON output) and an **MCP server** over the same core functions.
   reproduced as a **deterministic on-disk state fixture** on disposable files; a process kill can't
   be assumed to hit an internal step of the API,
 - the Windows power-loss qualification covers the boundary **before and after the cleanup of the API
-  backup**. If durable publication can't be established, the cleanup stays disabled,
+  backup**. The cleanup doesn't depend on a qualification of each file system: it removes the API
+  backup only while a verified retained original, forced to the disk, holds the replaced photo
+  (§9.4). Where the photo or that copy can't be forced to the disk, the cleanup doesn't happen,
 - **process termination is not a power-cut test.** Claims of safety against power loss rest on the
   documented flush semantics of the platforms (`F_FULLFSYNC`, `FlushFileBuffers`), checked in the runs
   on the file systems of §4.2's test list and in the package qualification (§19), and never inferred

@@ -152,57 +152,18 @@ fn moved_aside(photos: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Whether the photo that a Windows replace kept is removed where the photos of this lab are: only on
-/// the file systems that the power was cut on (SPEC.md §9.4). Elsewhere every replace leaves one.
-fn replaced_goes(lab: &Lab) -> bool {
-    !cfg!(windows) || fasttagger_core::fsops::replaced_may_go(&lab.photos()).unwrap()
-}
-
-/// The photo that a replace kept stays where its removal is not known to be safe: it is there with
-/// the bytes of the replaced photo, it is shown, and it is not removed on request either.
-fn check_the_replaced_stays(lab: &Lab, replaced: &[u8], case: &str) {
-    let found = moved_aside(&lab.photos());
-    assert_eq!(found.len(), 1, "{case}: {found:?}");
-    let Retained {
-        replaced: listed,
-        replaced_stay,
-        ..
-    } = retained(lab);
-    assert!(
-        listed.len() == 1 && listed[0].recorded && !listed[0].needed,
-        "{case}: {listed:?}"
-    );
-    assert!(replaced_stay.is_some(), "{case}: the page says why it stays");
-    let report = remove_replaced(lab, &[listed[0].transaction_id.clone()]);
-    assert_eq!((report.removed, report.kept.len()), (0, 1), "{case}: {report:?}");
-    assert!(
-        report.kept[0].1.message().contains("has not been tested"),
-        "{case}: {report:?}"
-    );
-    assert_eq!(read(&found[0]), replaced, "{case}");
-}
-
-/// What earlier replaces of a test left is taken away by hand, as a user may do it.
-fn clear_moved_aside(lab: &Lab) {
-    for file in moved_aside(&lab.photos()) {
-        assert!(!replaced_goes(lab), "{}", file.display());
-        std::fs::remove_file(file).unwrap();
-    }
+/// A committed write left nothing that its replace kept (SPEC.md §9.4).
+fn nothing_moved_aside(lab: &Lab) {
+    assert_eq!(moved_aside(&lab.photos()), Vec::<PathBuf>::new());
 }
 
 /// Once a transaction that was interrupted at `step` has been recovered, the photo that a Windows
-/// replace kept is gone: recovery finishes what the write would have done. Only a transaction that
-/// the journal already had as committed is not looked at again: there the file stays, complete,
-/// until the user has it removed. Where it is never removed, it is there after every replace.
+/// replace kept is gone, on every file system (SPEC.md §9.4): recovery finishes what the write
+/// would have done. Only a transaction that the journal already had as committed is not looked at
+/// again: there the file stays, complete, until the user has it removed.
 fn check_moved_aside(lab: &Lab, replaced: &[u8], step: Step) {
-    if !replaced_goes(lab) {
-        if replaced_at(step) {
-            check_the_replaced_stays(lab, replaced, &format!("{step:?}"));
-        }
-        clear_moved_aside(lab);
-    }
     let found = moved_aside(&lab.photos());
-    let left = cfg!(windows) && replaced_goes(lab) && step == Step::CommittedRecorded;
+    let left = cfg!(windows) && step == Step::CommittedRecorded;
     assert_eq!(found.len(), usize::from(left), "{step:?}: {found:?}");
     if left {
         assert_eq!(read(&found[0]), replaced, "{step:?}");
@@ -576,14 +537,14 @@ fn a_photo_interrupted_at_any_step_beside_others_in_flight_is_recovered_and_the_
             "{step:?}: {outcomes:?}"
         );
         let lab = lab.restart();
-        // What the others' replaces kept, where they keep it on this file system, is taken away by hand,
-        // as a user may do it: the second photo's is looked at as when it is alone.
+        // The others' replaces kept nothing: the second photo's is looked at as when it is alone.
         let second = format!("{}.", photos[1].file_name().unwrap().to_string_lossy());
         for file in moved_aside(&lab.photos()) {
-            if !file.file_name().unwrap().to_string_lossy().starts_with(&second) {
-                assert!(!replaced_goes(&lab), "{step:?}: {}", file.display());
-                std::fs::remove_file(file).unwrap();
-            }
+            assert!(
+                file.file_name().unwrap().to_string_lossy().starts_with(&second),
+                "{step:?}: {}",
+                file.display()
+            );
         }
         check_recovered_write(&lab, &photos[1], &original, step);
         for photo in [&photos[0], &photos[2]] {
@@ -665,7 +626,7 @@ fn a_restore_interrupted_at_any_step_is_recovered_from_what_is_on_disk() {
             original,
         } = scene();
         assert!(is_committed(&lab.tag(&photo, "+++new")));
-        clear_moved_aside(&lab);
+        nothing_moved_aside(&lab);
         let written = read(&photo);
         lab.engine.set_fault(Some(stop_at(step)));
         let report = lab.engine.restore_last_write(&photo).unwrap();
@@ -813,11 +774,13 @@ fn a_share_that_goes_away_during_a_write_leaves_one_version_and_a_reviewed_recov
             "{step:?}: one complete version"
         );
         assert!(!is_committed(&outcome) || written, "{step:?}: {outcome:?}");
-        // What a Windows replace kept of the old photo stays on a share, with its bytes.
+        // What a Windows replace kept of the old photo has its bytes, where it stays: the share went
+        // away while it was to be removed, and the journal said COMMITTED before. The user takes it
+        // away by hand.
         for file in moved_aside(&lab.photos()) {
             assert_eq!(read(&file), original, "{step:?}");
+            std::fs::remove_file(file).unwrap();
         }
-        clear_moved_aside(&lab);
         // And then the user goes on: the edit is written once, or the write is undone.
         if written {
             assert!(lab.engine.pending().unwrap().is_empty(), "{step:?}");
@@ -1202,7 +1165,7 @@ fn a_restore_killed_at_any_step_is_recovered_after_a_restart() {
     for step in Step::ALL {
         let Scene { lab, photo, original } = scene();
         assert!(is_committed(&lab.tag(&photo, "+++new")));
-        clear_moved_aside(&lab);
+        nothing_moved_aside(&lab);
         let written = read(&photo);
         let dir = lab.shut_down();
         let mut other = Other::start(&dir, "restore", step);
@@ -4185,31 +4148,28 @@ fn apple_double_companions_are_no_photos_and_fasttagger_leaves_none_of_its_own()
     assert!(is_committed(&outcome), "{outcome:?}");
     assert_eq!(lab.keywords(&photo), "old; new;");
     let kept = retained(&lab);
-    // The photo that the replace kept goes with its companion; where it stays, both stay.
-    let replaced: Vec<String> = if replaced_goes(&lab) {
-        assert!(kept.replaced.is_empty(), "{kept:?}");
-        Vec::new()
-    } else {
-        assert_eq!(kept.replaced.len(), 1, "a companion is no kept photo: {kept:?}");
-        assert!(kept.replaced[0].recorded, "{kept:?}");
-        let name = named(&format!("a.jpg.fasttagger-api-{}", kept.replaced[0].transaction_id));
-        vec![format!("._{name}"), name]
-    };
-    assert_eq!(listed_in(&photos), expected_with(true, &replaced));
+    // The photo that the replace kept goes with its companion.
+    assert!(kept.replaced.is_empty(), "{kept:?}");
+    assert_eq!(listed_in(&photos), expected_with(true, &[]));
     assert!(lab.engine.inventory(&photos).unwrap().orphan_staging.is_empty());
     assert_eq!(copies_of(&kept).len(), 1, "a companion is no retained copy: {kept:?}");
     assert!(kept.unrecorded.is_empty(), "{kept:?}");
+    // The empty staging folder went with the end of the write.
     let staging = photos.join(".fasttagger").join("staging");
-    assert!(listed_in(&staging).is_empty(), "{:?}", every_name(&staging));
+    assert_eq!(names(&photos.join(".fasttagger")), ["originals"]);
 
-    // The removal of the retained original takes its batch folder along.
+    // The removal of the retained original takes its batch folder along, and FastTagger's own
+    // folder, which holds nothing else.
     let report = remove(&lab, &every_copy(&lab));
     assert_eq!(report.removed, 1, "{report:?}");
-    let originals = photos.join(".fasttagger").join("originals");
-    assert!(listed_in(&originals).is_empty(), "{:?}", every_name(&originals));
+    assert_eq!(listed_in(&photos), expected(false));
     lab.engine.set_fault(None);
 
     // What an interrupted run leaves, among which the companions of what is gone.
+    std::fs::create_dir_all(&staging).unwrap();
+    if !keeps {
+        make_companions(&photos);
+    }
     let check = |id: char| format!("check-{}", id.to_string().repeat(32));
     std::fs::write(staging.join(format!("._{}", check('a'))), COMPANION).unwrap();
     std::fs::create_dir(staging.join(check('b'))).unwrap();
@@ -4228,7 +4188,7 @@ fn apple_double_companions_are_no_photos_and_fasttagger_leaves_none_of_its_own()
     assert_eq!(left, leftovers.map(|path| path.to_string_lossy().into_owned()));
     assert_eq!(lab.engine.clean_staging(&photos).unwrap(), 3);
     assert!(listed_in(&staging).is_empty(), "{:?}", every_name(&staging));
-    assert_eq!(listed_in(&photos), expected_with(true, &replaced));
+    assert_eq!(listed_in(&photos), expected(true));
     for companion in made_here {
         assert_eq!(read(companion), b"the attributes of another computer's photo");
     }
@@ -5035,71 +4995,78 @@ fn a_rename_keeps_no_replaced_photo_and_a_file_with_such_a_name_is_never_removed
 // None of them can be asked for. Each state is built on disk at the moment of the call, on
 // disposable files, and FastTagger must decide from what is on disk.
 
-/// Where an ordinary write on Windows leaves the photo that its replace kept (SPEC.md §9.4). On a
-/// disk of the machine with NTFS or exFAT, the two file systems where the power was cut, a committed
-/// write removes it: the tests' own folder is one, and so are the root of a sync that has no marks
-/// and the exFAT volume of the test machine. On a network share and in a folder with the marks of a
-/// sync it stays: one full copy of the photo for each write. The Retained Originals page then says
-/// why, and offers no removal that would be refused.
-#[cfg(windows)]
+/// SPEC.md §8.8, §9.4: committed writes leave no file of FastTagger's beside the photos, on every
+/// file system where the run has them (on Windows the tests' own disk, a network share, exFAT, the
+/// root of a sync and a folder with the marks of one). With the setting "Keep a copy of each
+/// original after a write" off, the photos' folder lists exactly what it listed before the writes:
+/// no photo that a Windows replace kept, no staging folder and no folder of FastTagger's own. With
+/// it on, FastTagger's own folder holds the retained originals and nothing else, and goes with the
+/// last of them when the user removes them.
 #[test]
-fn an_ordinary_write_removes_the_replaced_photo_only_on_the_machines_own_ntfs_and_exfat() {
+fn committed_writes_leave_no_file_of_fasttaggers_beside_the_photos() {
     if !writes_here() {
         return;
     }
-    let Scene { lab, photo, original } = scene();
-    let on_own_disk = common::other_place_for_photos().is_none();
-    let filesystem = fasttagger_core::fsops::filesystem(&lab.photos()).unwrap();
-    let FileOutcome::Committed { transaction_id, .. } = lab.tag(&photo, "+++new") else {
-        unreachable!("the write commits")
+    let Scene { mut lab, photo, .. } = scene();
+    let photos = lab.photos();
+    let second = lab.photo("b.jpg", vec![xmp(&["old"])]);
+    let filesystem = fasttagger_core::fsops::filesystem(&photos).unwrap();
+    // Whether the folder's file system syncs folders, for the report: where it does not (a share
+    // may not), the files are what a write forces to the disk.
+    let folder_sync = match fasttagger_core::fsops::open_dir_to_sync(&photos).and_then(|d| d.sync_all()) {
+        Ok(()) => "the folder is synced".to_string(),
+        Err(e) if fasttagger_core::fsops::folder_sync_unsupported(&e) => {
+            format!("the file system does not sync folders ({e})")
+        }
+        Err(e) => format!("the sync of the folder failed ({e})"),
     };
-    let first = read(&photo);
-    assert!(is_committed(&lab.tag(&photo, "+++later")));
-    let record = lab.engine.store().transaction(&transaction_id).unwrap().unwrap();
-    let found = moved_aside(&lab.photos());
-    let listed = retained(&lab);
+    let before = every_name(&photos);
+    let mut writes = 0;
+    let mut write_both = |lab: &Lab, keyword: &str| {
+        for photo in [&photo, &second] {
+            lab.stage(photo, &format!("+++{keyword}"));
+        }
+        let report = lab.write();
+        for (path, outcome) in &report.files {
+            let FileOutcome::Committed { transaction_id, .. } = outcome else {
+                unreachable!("{path}: {outcome:?}")
+            };
+            // The journal has the removal of what the replace kept, where it keeps one.
+            let record = lab.engine.store().transaction(transaction_id).unwrap().unwrap();
+            assert_eq!(
+                record.api_backup_removed_ms.is_some(),
+                cfg!(windows),
+                "{record:?}; {folder_sync}"
+            );
+        }
+        assert_eq!(report.files.len(), 2, "{:?}", report.files);
+        writes += 2;
+    };
+
+    keep_originals(&mut lab, false);
+    write_both(&lab, "first");
+    write_both(&lab, "second");
+    assert_eq!(every_name(&photos), before, "the setting off");
+    assert_eq!(lab.keywords(&photo), "old; first; second;");
+
+    keep_originals(&mut lab, true);
+    write_both(&lab, "third");
+    let mut with_own = before.clone();
+    with_own.push(".fasttagger".to_string());
+    with_own.sort();
+    assert_eq!(names(&photos), with_own, "the setting on");
+    let own = photos.join(".fasttagger");
+    assert_eq!(names(&own), ["originals"]);
+    assert_eq!(files_under(&own).len(), 2, "{:?}", files_under(&own));
+    nothing_moved_aside(&lab);
+    let report = remove(&lab, &every_copy(&lab));
+    assert_eq!(report.removed, 2, "{report:?}");
+    assert_eq!(every_name(&photos), before, "the copies removed");
     common::report(&format!(
-        "RECOVERY RUN: replaced photos after two writes on {} ({}): {} left",
+        "RECOVERY RUN: {writes} committed writes on {} ({}) left no file of FastTagger's beside the photos; {folder_sync}",
         filesystem.kind,
         filesystem.shared.as_deref().unwrap_or("a disk of this computer"),
-        found.len()
     ));
-    let goes = matches!(filesystem.kind.as_str(), "NTFS" | "exFAT") && filesystem.shared.is_none();
-    assert!(
-        goes || !on_own_disk,
-        "the tests' own folder is on a disk with NTFS: {filesystem:?}"
-    );
-    if goes {
-        assert!(record.api_backup_removed_ms.is_some(), "{record:?}");
-        assert_eq!(found, Vec::<PathBuf>::new());
-        assert_eq!((listed.replaced, listed.replaced_stay), (Vec::new(), None));
-        return;
-    }
-    assert_eq!(record.api_backup_removed_ms, None);
-    // Each write left the photo as it was before it, complete.
-    assert_eq!(found.len(), 2, "{found:?}");
-    let mut contents: Vec<Vec<u8>> = found.iter().map(|file| read(file)).collect();
-    contents.sort();
-    let mut expected = vec![original, first];
-    expected.sort();
-    assert_eq!(contents, expected);
-    assert!(
-        listed.replaced.iter().all(|found| found.recorded && !found.needed),
-        "{listed:?}"
-    );
-    let why = listed.replaced_stay.expect("the page says why they stay");
-    assert!(
-        why.starts_with("this folder is on") || why.starts_with("a synchronisation program"),
-        "{why}"
-    );
-    let ids: Vec<String> = listed
-        .replaced
-        .iter()
-        .map(|found| found.transaction_id.clone())
-        .collect();
-    let report = remove_replaced(&lab, &ids);
-    assert_eq!((report.removed, report.kept.len()), (0, 2), "{report:?}");
-    assert_eq!(moved_aside(&lab.photos()), found);
 }
 
 /// The ID of the one transaction that is under way in a photo folder: the name of its staging
@@ -5171,7 +5138,7 @@ fn a_replace_keeps_the_replaced_photo_under_a_name_that_says_where_it_belongs() 
     assert_eq!(kept_attributes(&photo, true), before);
     assert!(has_the_time_of(&photo, true));
     let left = moved_aside(&lab.photos());
-    assert_eq!(left.len(), if replaced_goes(&lab) { 1 } else { 2 }, "{left:?}");
+    assert_eq!(left.len(), 1, "{left:?}");
     assert!(left.contains(&aside));
     assert_eq!(read(&aside), original);
     assert_eq!(kept_attributes(&aside, true), before);
@@ -5190,16 +5157,6 @@ fn a_write_removes_the_replaced_photo_once_the_new_one_and_the_retained_original
     let FileOutcome::Committed { transaction_id, .. } = &outcome else {
         unreachable!("{outcome:?}")
     };
-    if !replaced_goes(&lab) {
-        // On this file system its removal is not known to be safe: it stays, also over a restart.
-        check_the_replaced_stays(&lab, &original, "after a write");
-        let lab = lab.restart();
-        assert!(lab.engine.recover().unwrap().is_empty());
-        assert!(lab.engine.recovery_items().unwrap().is_empty());
-        check_the_replaced_stays(&lab, &original, "after a restart");
-        common::report("RECOVERY RUN: the photo that a replace kept stays on this file system");
-        return;
-    }
     assert!(moved_aside(&lab.photos()).is_empty());
     let written = read(&photo);
     assert_eq!(lab.keywords(&photo), "old; new;");
@@ -5274,25 +5231,10 @@ fn check_interrupted_replaced_removal(lab: &Lab, photo: &Path, original: &[u8], 
     assert_eq!(read(photo), original, "{step:?}");
 }
 
-/// Whether the removal of the replaced photo is something that happens here; `NOT_RUN` otherwise.
-#[cfg(windows)]
-fn the_replaced_goes(what: &str) -> bool {
-    let goes = replaced_goes(&Lab::new());
-    if !goes {
-        common::report(&format!(
-            "RECOVERY NOT_RUN: {what} (on this file system the replaced photo is never removed)"
-        ));
-    }
-    goes
-}
-
 #[cfg(windows)]
 #[test]
 fn a_removal_of_the_replaced_photo_killed_at_any_step_leaves_a_complete_file_or_none() {
     if !writes_here() {
-        return;
-    }
-    if !the_replaced_goes("a killed removal of the replaced photo") {
         return;
     }
     for step in Step::REPLACED_REMOVAL {
@@ -5315,9 +5257,6 @@ fn a_removal_of_the_replaced_photo_that_recovery_makes_can_be_killed_too() {
     }
     // The write is killed after the replace; the recovery of the next start finishes it and is
     // killed at the same steps.
-    if !the_replaced_goes("a killed removal of the replaced photo in a recovery") {
-        return;
-    }
     for step in Step::REPLACED_REMOVAL {
         let Scene { lab, photo, original } = scene();
         lab.stage(&photo, "+++new");
@@ -5342,9 +5281,6 @@ fn a_replaced_photo_is_kept_when_its_removal_could_lose_something() {
     }
     // What is done between the end of a committed write and the clean-up, what the clean-up then
     // says, and whether the file it leaves has the bytes of the replaced photo.
-    if !the_replaced_goes("what keeps a replaced photo that could be removed") {
-        return;
-    }
     type Deed = fn(&Lab, photo: &Path, aside: &Path, retained: &Path);
     let cases: [(&str, Deed, &str, bool); 11] = [
         (
@@ -5462,10 +5398,12 @@ fn a_replaced_photo_is_kept_when_its_removal_could_lose_something() {
         ),
     ];
     for (case, deed, reason, is_the_replaced) in cases {
-        if case == "it has a second name"
-            && common::reports_second_names("RECOVERY", "a replaced photo with a second name is kept").is_none()
-        {
-            continue;
+        let mut names_seen = true;
+        if case == "it has a second name" {
+            match common::reports_second_names("RECOVERY", "a replaced photo with a second name is kept") {
+                None => continue,
+                Some(reported) => names_seen = reported,
+            }
         }
         if case == "something was added to it in a named stream" {
             let probe = Lab::new().dir;
@@ -5486,6 +5424,16 @@ fn a_replaced_photo_is_kept_when_its_removal_could_lose_something() {
         deed(&lab, &photo, &aside, &retained_original);
         let before = names(&lab.photos());
         let report = remove_replaced(&lab, std::slice::from_ref(&transaction_id));
+        if !names_seen {
+            // A Samba share seen from Windows: the second name cannot be seen, and the kept photo's
+            // own name goes (SPEC.md §4.3). The other name keeps its bytes, and nothing is lost.
+            common::report(
+                "RECOVERY NOT_RUN: a replaced photo with a second name is kept: the file system does not report a file's second name here (SPEC.md §4.3)",
+            );
+            assert_eq!((report.removed, report.kept.len()), (1, 0), "{case}: {report:?}");
+            assert_eq!(read(&aside.with_extension("second")), original, "{case}");
+            continue;
+        }
         if case == "there is no record of it" && fasttagger_core::fsops::renames_renumber(&lab.photos()).unwrap() {
             // Where a rename may give a file another number, a copy under the kept photo's name with
             // its bytes, size, times and flags cannot be told from it, and goes. Nothing is lost:
@@ -5559,9 +5507,6 @@ fn a_write_that_cannot_remove_the_replaced_photo_is_committed_all_the_same() {
     }
     // Between the replace and the removal: another program opens the kept photo, or the retained
     // original goes away.
-    if !the_replaced_goes("a write that cannot remove the replaced photo") {
-        return;
-    }
     for hold_it in [true, false] {
         let Scene {
             mut lab,
@@ -5691,8 +5636,8 @@ enum Expected {
 /// Checks a write of the photo of a [`Scene`] against `expected`: the photo is one of its two
 /// versions, the edit stays unless it was written, nothing waits for recovery, what FastTagger keeps
 /// is listed for the user, and once the user removed it nothing of the write is left (`before`: the
-/// names under the photos' folder before the write, `right_after`: right after it). On a file system
-/// where a replaced photo is never removed (`goes` false) it is always listed. Says what happened.
+/// names under the photos' folder before the write, `right_after`: right after it). Says what
+/// happened.
 #[cfg(windows)]
 fn check_the_write(
     lab: &Lab,
@@ -5700,7 +5645,6 @@ fn check_the_write(
     original: &[u8],
     (outcome, expected): (&FileOutcome, Expected),
     (before, right_after): (&[PathBuf], &[PathBuf]),
-    goes: bool,
 ) -> String {
     let folder = lab.photos();
     let kept = retained(lab);
@@ -5724,9 +5668,9 @@ fn check_the_write(
             format!("failed, its retained copy listed: {}", e.message)
         }
         (Expected::Written { kept }, FileOutcome::Committed { .. }) => {
-            assert_eq!(replaced.len(), usize::from(kept || !goes), "{outcome:?}");
+            assert_eq!(replaced.len(), usize::from(kept), "{outcome:?}");
             assert_eq!(ids.len(), 1, "{outcome:?}");
-            if kept && goes {
+            if kept {
                 "written; the replaced photo is listed, as the other program still has it".to_string()
             } else {
                 "written".to_string()
@@ -5748,17 +5692,9 @@ fn check_the_write(
     );
     assert!(lab.engine.recover().unwrap().is_empty(), "{outcome:?}");
     assert!(kept.unrecorded.is_empty(), "{outcome:?}");
-    // Where its removal is not known to be safe, the replaced photo stays also on request
-    // (check_the_replaced_stays); it is the one thing that the write leaves there.
-    let stays = if replaced.is_empty() {
-        Vec::new()
-    } else if goes {
+    if !replaced.is_empty() {
         assert_eq!(remove_replaced(lab, &replaced).removed, replaced.len(), "{outcome:?}");
-        Vec::new()
-    } else {
-        moved_aside(&folder)
-    };
-    assert_eq!(stays.len(), usize::from(!goes && !replaced.is_empty()), "{outcome:?}");
+    }
     if !ids.is_empty() {
         assert_eq!(remove(lab, &ids).removed, ids.len(), "{outcome:?}");
     }
@@ -5769,9 +5705,11 @@ fn check_the_write(
         lab.engine.inventory(&folder).unwrap().orphan_staging.is_empty(),
         "{outcome:?}"
     );
-    let mut left = names_under(&folder);
-    left.retain(|name| !stays.contains(name));
-    assert_eq!(left, before, "nothing else of the write is left: {outcome:?}");
+    assert_eq!(
+        names_under(&folder),
+        before,
+        "nothing else of the write is left: {outcome:?}"
+    );
     said
 }
 
@@ -5914,7 +5852,6 @@ fn a_photo_that_another_program_holds_open_is_refused_or_written_and_nothing_is_
             Expected::Failed("the photo could not be examined before the replace: opening a file to hash it: "),
         ),
     ];
-    let goes = replaced_goes(&Lab::new());
     for (holder, expected) in cases {
         // The oracle's ExifTool opens the photo once more itself, after FastTagger read its bytes, and
         // does not share writing: while another program has it open for writing, also when that program
@@ -5949,16 +5886,12 @@ fn a_photo_that_another_program_holds_open_is_refused_or_written_and_nothing_is_
         }
         let outcome = write_one(&lab);
         lab.engine.set_fault(None);
-        let right_after = names_under(&lab.photos());
+        // The other program lets go first: a file that was removed while it had it open (for its
+        // attributes only, say) is gone from a Samba share only then, and until then it cannot
+        // even be examined ("Access is denied").
         assert!(held.lock().unwrap().take().is_some(), "{}: it was held", holder.what);
-        let said = check_the_write(
-            &lab,
-            &photo,
-            &original,
-            (&outcome, expected),
-            (&before, &right_after),
-            goes,
-        );
+        let right_after = names_under(&lab.photos());
+        let said = check_the_write(&lab, &photo, &original, (&outcome, expected), (&before, &right_after));
         common::report(&format!(
             "RECOVERY RUN: a photo that another program {}: {said}",
             holder.what
@@ -6042,7 +5975,6 @@ fn photos_whose_access_control_lists_deny_other_rights_are_refused_or_written_wi
             WRITTEN,
         ),
     ];
-    let goes = replaced_goes(&Lab::new());
     for (what, on_photo, on_folder, expected) in cases {
         let Scene { lab, photo, original } = scene();
         lab.stage(&photo, "+++new");
@@ -6066,14 +5998,7 @@ fn photos_whose_access_control_lists_deny_other_rights_are_refused_or_written_wi
         // `icacls` prints "RC" as "Rc".
         let (shown, entry) = (list.to_ascii_uppercase(), entry.to_ascii_uppercase());
         assert!(shown.contains("(DENY)") && shown.contains(&entry), "{what}: {list}");
-        let said = check_the_write(
-            &lab,
-            &photo,
-            &original,
-            (&outcome, expected),
-            (&before, &right_after),
-            goes,
-        );
+        let said = check_the_write(&lab, &photo, &original, (&outcome, expected), (&before, &right_after));
         common::report(&format!(
             "RECOVERY RUN: a photo whose access control list {what}: {said}"
         ));
@@ -6120,16 +6045,13 @@ fn a_batch_is_written_while_a_virus_scanner_looks_at_every_file() {
     assert!(lab.engine.recovery_items().unwrap().is_empty());
     assert!(lab.engine.store().open_transactions().unwrap().is_empty());
     assert!(lab.engine.inventory(&folder).unwrap().orphan_staging.is_empty());
-    // What the batch keeps: a retained original of each photo, and where the replaced photos stay,
-    // each of them; all listed. Once the copies are removed, nothing else is new there.
+    // What the batch keeps: a retained original of each photo, listed, and no replaced photo. Once
+    // the copies are removed, nothing else is new there.
     let kept = retained(&lab);
-    assert!(kept.unrecorded.is_empty(), "{kept:?}");
-    let aside = moved_aside(&folder);
-    assert_eq!(aside.len(), kept.replaced.len(), "{kept:?}");
-    assert_eq!(aside.len(), if replaced_goes(&lab) { 0 } else { PHOTOS }, "{aside:?}");
+    assert!(kept.unrecorded.is_empty() && kept.replaced.is_empty(), "{kept:?}");
+    nothing_moved_aside(&lab);
     assert_eq!(remove(&lab, &every_copy(&lab)).removed, PHOTOS);
-    let mut left = names_under(&folder);
-    left.retain(|name| !aside.contains(name));
+    let left = names_under(&folder);
     let new: Vec<&PathBuf> = left.iter().filter(|name| !before.contains(name)).collect();
     let gone: Vec<&PathBuf> = before.iter().filter(|name| !left.contains(name)).collect();
     assert!(
@@ -7615,7 +7537,7 @@ fn an_original_of_a_photo_that_a_replace_left_under_its_other_name_is_not_remove
     let FileOutcome::Committed { transaction_id, .. } = lab.tag(&photo, "+++new") else {
         unreachable!("the write commits")
     };
-    clear_moved_aside(&lab);
+    nothing_moved_aside(&lab);
     let aside = lab
         .photos()
         .join(named(&format!("a.jpg.fasttagger-api-{transaction_id}")));
@@ -8456,7 +8378,7 @@ fn a_write_that_fails_after_its_copy_keeps_the_copy_with_the_setting_off() {
     );
 
     lab.engine.set_fault(None);
-    clear_moved_aside(&lab);
+    nothing_moved_aside(&lab);
     let outcome = write_one(&lab);
     assert!(is_committed(&outcome), "{outcome:?}");
     assert_eq!(lab.keywords(&photo), "old; new;");
@@ -8495,7 +8417,13 @@ fn a_write_without_a_kept_copy_that_is_interrupted_after_its_replace_recovers_as
         lab.stage(&photo, "+++new");
         let outcome = write_one(&lab);
         lab.engine.set_fault(None);
-        let copied = files_under(&originals_of(&lab));
+        // FastTagger's own folder goes with the last copy in it.
+        let originals = originals_of(&lab);
+        let copied = if originals.exists() {
+            files_under(&originals)
+        } else {
+            Vec::new()
+        };
         if Step::ALL.contains(&step) {
             check_recovered_write(&lab, &photo, &original, step);
             assert_eq!(copied.len(), 1, "{step:?}: the copy stays");
@@ -8521,7 +8449,7 @@ fn a_write_without_a_kept_copy_that_is_interrupted_after_its_replace_recovers_as
         } else {
             assert!(copied.is_empty(), "{step:?}: {copied:?}");
         }
-        assert!(files_under(&originals_of(&lab)).is_empty(), "{step:?}");
+        assert!(!lab.photos().join(".fasttagger").exists(), "{step:?}");
         assert!(copies(&lab).is_empty(), "{step:?}");
     }
 }

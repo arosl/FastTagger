@@ -799,6 +799,15 @@ pub fn sync_dir(dir: &Path) -> bool {
     open_dir_to_sync(dir).and_then(|d| d.sync_all()).is_ok()
 }
 
+/// [`sync_dir`], where a file system that does not sync folders ([`folder_sync_unsupported`]) counts
+/// as done: whether the folder is on the disk as far as its file system can force it there.
+pub fn sync_dir_where_supported(dir: &Path) -> bool {
+    match open_dir_to_sync(dir).and_then(|d| d.sync_all()) {
+        Ok(()) => true,
+        Err(e) => folder_sync_unsupported(&e),
+    }
+}
+
 /// Whether the sync of a folder failed because its file system does not sync folders, and not
 /// because something went wrong. macOS on a share over SMB answers `F_FULLFSYNC` of every folder with
 /// ENOTSUP before it asks the server (Apple's SMBClient, `smbfs_vnop_ioctl`: "If not a regular file,
@@ -820,10 +829,15 @@ pub fn folder_sync_unsupported(e: &std::io::Error) -> bool {
     .contains(&errno)
 }
 
-/// On Windows: what a redirector says of a call that it does not have ([`unsupported`]).
+/// On Windows: what a redirector says of a call that it does not have ([`unsupported`]), and "Incorrect
+/// function" (`ERROR_INVALID_FUNCTION`), which the SMB redirector answers to `FlushFileBuffers` of
+/// every folder on a share: observed on a share of Windows itself and on one of Samba. A folder on a
+/// disk of the machine (NTFS, exFAT) is flushed.
 #[cfg(windows)]
 pub fn folder_sync_unsupported(e: &std::io::Error) -> bool {
-    unsupported(e)
+    use windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION;
+    let code = e.raw_os_error().and_then(|code| u32::try_from(code).ok());
+    unsupported(e) || code == Some(ERROR_INVALID_FUNCTION)
 }
 
 /// A folder opened so that [`sync_dir`] can make its entries durable through the handle, also
@@ -2108,39 +2122,6 @@ pub fn after_replace(reference: &Path, photo: &Path) -> Result<()> {
 pub fn after_replace(_reference: &Path, _photo: &Path) -> Result<()> {
     Ok(())
 }
-
-/// Whether the file that a [`replace`] in this folder kept may be removed once the new one has been
-/// flushed (SPEC.md §9.4: "only where the qualified file-system procedure shows that removing it
-/// can't leave the photo unrecoverable after a power cut"). So the name of the file system only
-/// ever withholds the removal. What allows it are the flushes of the write itself and the checks of
-/// `commit.rs`.
-pub fn replaced_may_go(folder: &Path) -> Result<bool> {
-    Ok(replaced_stays(folder)?.is_none())
-}
-
-/// Why the files that a [`replace`] keeps in this folder stay there, as the end of a sentence;
-/// `None` where they may go ([`replaced_may_go`]). The user sees it beside them: they are full copies
-/// of photos, one for each write, and nothing removes them.
-pub fn replaced_stays(folder: &Path) -> Result<Option<String>> {
-    if !REPLACE_KEEPS_REPLACED {
-        return Ok(Some("this computer does not run Windows".to_string()));
-    }
-    let found = filesystem(folder)?;
-    Ok(match found.shared {
-        Some(shared) => Some(shared),
-        None if !POWER_CUT_ON.contains(&found.kind.as_str()) => {
-            Some(format!("this folder is on a disk with {}", found.kind))
-        }
-        None => None,
-    })
-}
-
-/// The file systems, as Windows names them, on which the power of a machine was cut around the
-/// replace, the flushes and the removal: the write stopped at a named step, the power was cut, and
-/// the check ran after the restart (the runs are in the gate record). NTFS on the machine's own
-/// disk; exFAT on a virtual disk of the machine (the photos there, FastTagger's data on NTFS). No
-/// result is taken over for another file system, nor for a share or a synchronised folder.
-const POWER_CUT_ON: [&str; 2] = ["NTFS", "exFAT"];
 
 /// Whether a rename may give a file another number on the file system of `folder`. Windows numbers a
 /// file on FAT and exFAT by the place of its entry in the folder, and a rename can write the entry
@@ -5313,9 +5294,6 @@ mod tests {
         assert!(hold(&a).unwrap().is_some_and(|held| held.remove().is_err()));
         assert_eq!(std::fs::read(&a).unwrap(), b"protected");
         win::set_attributes(&a, 0x80).unwrap();
-        // This folder is on a file system that the power cuts were made on.
-        let kind = filesystem(dir.path()).unwrap().kind;
-        assert_eq!(replaced_may_go(dir.path()).unwrap(), kind == "NTFS" || kind == "exFAT");
     }
 
     #[cfg(unix)]
@@ -5324,7 +5302,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.jpg.fasttagger-api-0123456789abcdef0123456789abcdef");
         std::fs::write(&file, b"replaced").unwrap();
-        assert!(!replaced_may_go(dir.path()).unwrap());
         assert!(hold(&file).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"replaced");
     }

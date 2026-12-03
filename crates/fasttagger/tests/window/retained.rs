@@ -286,16 +286,7 @@ fn the_photos_that_a_windows_replace_left_have_a_line_and_go_only_with_a_record(
                     .any(|line| line.name == "Replaced photos" && !line.can_remove)
             });
         }
-        // Away from Windows the line also says why such a file stays.
-        let left = line(&window).map(|(name, detail, can_remove)| {
-            let why = ". FastTagger removes them only from a local disk with NTFS or exFAT of a computer with Windows, and this computer does not run Windows";
-            (name, detail.strip_suffix(why).map_or(detail.clone(), str::to_string), can_remove)
-        });
-        assert_eq!(left, row("1 replaced photo", false));
-        assert_eq!(
-            line(&window).is_some_and(|(_, detail, _)| detail.ends_with("does not run Windows")),
-            !cfg!(windows)
-        );
+        assert_eq!(line(&window), row("1 replaced photo", false));
         assert!(!window.has(Role::Button, "Remove: Replaced photos"));
         assert_eq!(aside(), [stray_name]);
         assert_eq!(std::fs::read(&stray).unwrap(), b"a version of something");

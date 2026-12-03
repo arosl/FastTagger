@@ -2455,20 +2455,19 @@ impl Engine {
         // Photos may have been written by now: a store that fails here loses none of what is said of
         // them (SPEC.md §8.1 "Storage errors are shown").
         report.unrecorded = self.store.finish_batch(&batch_id, &summary).err();
-        // Where no copy is kept after a write, the batch's folder of copies goes when it is empty:
-        // its copies were removed one by one as their writes were committed.
-        if !self.settings.keep_originals {
-            let mut folders: Vec<&Path> = report
-                .files
-                .iter()
-                .filter(|(_, outcome)| matches!(outcome, FileOutcome::Committed { .. }))
-                .filter_map(|(path, _)| Path::new(path).parent())
-                .collect();
-            folders.sort();
-            folders.dedup();
-            for folder in folders {
-                commit::remove_batch_folder(folder, &batch_id);
-            }
+        // FastTagger's own folders next to the photos go where the batch left them empty: where no
+        // copy is kept after a write, its copies were removed one by one as their writes were
+        // committed, and a committed write leaves no staging folder (SPEC.md §8.8). What a write
+        // that did not commit left there stays, with its folders.
+        let mut folders: Vec<&Path> = report
+            .files
+            .iter()
+            .filter_map(|(path, _)| Path::new(path).parent())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        for folder in folders {
+            commit::remove_empty_work_folders(folder, &batch_id);
         }
         Ok(report)
     }

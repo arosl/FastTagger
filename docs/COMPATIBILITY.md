@@ -244,6 +244,9 @@ different. The main reasons are these:
   When the photo is written and on the disk, the write removes that copy. A write that is not
   complete keeps its copy. A restore keeps its copy too. Copies that are kept stay. The menu then
   shows **Restore last write (no copy kept)** for the photo. An agent cannot turn the setting off.
+- **A complete write leaves no file of FastTagger next to the photos.** This applies to each file
+  system, also to a network share. With the setting off, the folder `.fasttagger` goes too when
+  nothing is left in it. With the setting on, it holds only the retained originals.
 - **No other program writes or reads the photo.** FastTagger does all the work itself.
 
 ## Data after the end of the image
@@ -666,14 +669,13 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 ### Windows
 
 - A replace on Windows keeps the replaced photo next to the photo, as
-  `<name>.fasttagger-api-<transaction id>`. On NTFS and exFAT, the write removes this file when the
-  new photo and the retained original are on the disk. The power of a test computer was cut during
-  writes on both file systems. The file stays in these conditions:
+  `<name>.fasttagger-api-<transaction id>`. The write removes this file when the new photo and the
+  retained original are on the disk, on each file system. On a network share that cannot force a
+  folder to the disk, the files are forced to the disk. The power of a test computer was cut during
+  writes on NTFS and exFAT. The file stays in these conditions:
   - Another program holds it.
   - The retained original is missing.
   - FastTagger stopped at that moment.
-  - The folder is on another file system (FAT32, ReFS, a network share), or belongs to a
-    synchronization program. There, each write leaves one.
 
   On exFAT, a file that has the bytes, the times and the flags of such a file, under its name, is
   removed too. exFAT gives a file no number that stays after a rename, so FastTagger cannot tell
@@ -681,8 +683,6 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 
   The page **Retained Originals** shows these files as "Replaced photos". It removes them when you tell it to, under the same conditions. It never removes a file without a
   record, for example after a power cut. The photo grid does not show these files.
-  In a folder on another file system, or in a folder of a synchronization program, the page tells
-  why the files stay. It shows no button for them there.
 - On exFAT, Windows stores the time of a write in steps of two seconds, rounded up. A photo that
   you just wrote can show a time up to two seconds in the future. Two writes can have the same time.
 - FastTagger does not write a photo that another program has open without sharing its deletion
@@ -848,8 +848,7 @@ Lightroom, Photo Mechanic and Bridge were not tested.
 - The page **Retained Originals** examines only the open folders. It lists other folders from the
   records. A batch is named by its age and its first photo, not by a date.
 - On Windows, the "Replaced photos" on that page have their own button. It works only while the
-  retained original of the same write is there. It is there only for a folder on a local disk with
-  NTFS or exFAT.
+  retained original of the same write is there.
 - If one of several open folders cannot be read, the status line names it, and the other folders
   show. A folder that you open in two ways (by itself and through a link) shows two times. A photo
   staged in both is a conflict at the write.

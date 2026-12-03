@@ -1164,15 +1164,16 @@ struct ThisAction {
 /// a handle that the action keeps open for it, so that each photo after the first costs one call
 /// there and not three. Best effort, as `sync_dir`, and only where the file system syncs folders
 /// ([`synced_in`]).
-fn sync_dir_in(ctx: &CommitContext<'_>, dir: &Path) -> bool {
+fn sync_dir_in(ctx: &CommitContext<'_>, dir: &Path) -> FolderSync {
     #[cfg(unix)]
     {
         let known = ctx.folders.action().held.get(dir).cloned();
         let held = match known {
             Some(held) => held,
             None => {
-                let Ok(opened) = fsops::open_dir_to_sync(dir) else {
-                    return false;
+                let opened = match fsops::open_dir_to_sync(dir) {
+                    Ok(opened) => opened,
+                    Err(e) => return synced_in(ctx.folders, dir, || Err(e)),
                 };
                 // A photo in flight beside this one may have opened it too: one is kept.
                 let opened = std::sync::Arc::new(opened);
@@ -1189,23 +1190,41 @@ fn sync_dir_in(ctx: &CommitContext<'_>, dir: &Path) -> bool {
 
 /// Makes the entries of the folder `dir` durable with `sync` in one of the user's actions, where its
 /// file system syncs folders (SPEC.md §9.4: "Flush the destination and its directory where
-/// supported"; best effort, §8.4): whether it worked. A folder whose file system answered that it does
-/// not ([`fsops::folder_sync_unsupported`]: macOS on a share over SMB, for every folder) is not asked
-/// again in the action. Any other failure is asked again for the next photo. With photos in flight,
-/// a refusal that the system gives without asking the server still waited for the others' calls in
-/// the folder: 66-78 ms each in a trace of a batch on a share from a Mac.
-fn synced_in(folders: &FolderAnswers, dir: &Path, sync: impl FnOnce() -> std::io::Result<()>) -> bool {
+/// supported"; best effort, §8.4): what became of it. A folder whose file system answered that it
+/// does not ([`fsops::folder_sync_unsupported`]: macOS and Windows on a share over SMB, for every folder) is not
+/// asked again in the action. Any other failure is asked again for the next photo. With photos in
+/// flight, a refusal that the system gives without asking the server still waited for the others'
+/// calls in the folder: 66-78 ms each in a trace of a batch on a share from a Mac.
+fn synced_in(folders: &FolderAnswers, dir: &Path, sync: impl FnOnce() -> std::io::Result<()>) -> FolderSync {
     if folders.action().unsynced.contains(dir) {
-        return false;
+        return FolderSync::Unsupported;
     }
     match sync() {
-        Ok(()) => true,
-        Err(e) => {
-            if fsops::folder_sync_unsupported(&e) {
-                folders.action().unsynced.insert(dir.to_path_buf());
-            }
-            false
+        Ok(()) => FolderSync::Done,
+        Err(e) if fsops::folder_sync_unsupported(&e) => {
+            folders.action().unsynced.insert(dir.to_path_buf());
+            FolderSync::Unsupported
         }
+        Err(_) => FolderSync::Failed,
+    }
+}
+
+/// What became of the sync of a folder ([`synced_in`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderSync {
+    /// Its entries were forced to the disk.
+    Done,
+    /// Its file system does not sync folders. There, what can be forced to the disk are the files.
+    Unsupported,
+    /// The sync failed.
+    Failed,
+}
+
+impl FolderSync {
+    /// Whether the folder is on the disk as far as its file system can force it there (SPEC.md §8.8,
+    /// §9.4: what a committed write removes goes then).
+    fn as_far_as_supported(self) -> bool {
+        self != FolderSync::Failed
     }
 }
 
@@ -1749,7 +1768,7 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
         }
     };
     // Best effort (SPEC.md §8.4): if a power cut loses this entry, only the restore is lost. Where
-    // it did not work, the photo that a Windows replace keeps is not removed afterwards.
+    // it failed, the photo that a Windows replace keeps is not removed afterwards.
     let retained_synced = sync_dir_in(ctx, backup_dir);
     tx.record.backup_sha256 = Some(source.sha256.clone());
     if let Err(e) = ctx.at(Step::BackupCreated) {
@@ -1922,14 +1941,16 @@ fn commit_prepared(tx: &mut Transaction<'_>, commit: Commit<'_>) -> FileOutcome 
     // The staging folder held only this transaction's files.
     remove_staging(Path::new(&tx.record.staging_dir), prepared.parent());
     // The photo is committed, whatever becomes of the one that a Windows replace kept: what is not
-    // removed here stays where it is, for the user's own clean-up.
-    let flushed = destination_synced && folder_synced && retained_synced;
-    let _ = remove_moved_aside(ctx, &mut tx.record, flushed);
+    // removed here stays where it is, for the user's own clean-up. A folder counts as forced to the
+    // disk where its file system does not sync folders (a share): there the files are what can be
+    // forced (SPEC.md §9.4).
+    let durable = destination_synced && folder_synced.as_far_as_supported();
+    let _ = remove_moved_aside(ctx, &mut tx.record, durable && retained_synced.as_far_as_supported());
     // Where the settings keep no copy after a write, the copy of this one goes now that the new
-    // photo is on the disk, in its folder (SPEC.md §8.8). A restore keeps its copy (§9.7), and so
-    // does a write whose folder could not be forced to the disk. What is not removed stays, as
-    // every retained original does.
-    if !ctx.keep_originals && restored.is_none() && destination_synced && folder_synced {
+    // photo is on the disk, in its folder (SPEC.md §8.8), after the photo that the replace kept. A
+    // restore keeps its copy (§9.7), and so does a write whose photo or folder could not be forced
+    // to the disk. What is not removed stays, as every retained original does.
+    if !ctx.keep_originals && restored.is_none() && durable {
         let _ = not_kept(ctx, &backup, &retained_as);
     }
     FileOutcome::Committed {
@@ -3419,17 +3440,20 @@ fn told_elsewhere(store: &Store, kind: &str) {
 /// SPEC.md §9.4, §17.3). The caller holds the photo's writer lock, and says with
 /// `flushed` whether it has itself flushed the photo, its folder and the retained copy.
 ///
-/// The file is "extra recovery evidence, not part of the user's version history", and it goes only
-/// when the photo can be had without it, whatever happens next: the photo is in its place and
-/// forced to the disk with its folder, and the retained original is there, with the same bytes and
-/// the same attributes, and forced to the disk too. The file that goes is the recorded one, by its
-/// identity and its content (on FAT and exFAT by all of its identity but the number that a rename
-/// changes there); it is held open from the check to its removal, so that it is no other.
+/// The file is "extra recovery evidence, not part of the user's version history". A committed write
+/// leaves no file of FastTagger's beside the photos, on every file system, and so it goes once the
+/// photo can be had without it, whatever happens next: the photo is in its place and forced to the
+/// disk with its folder, and the retained original is there, with the same bytes and the same
+/// attributes, and forced to the disk too. A folder is forced to the disk as far as its file system
+/// can do it: a share may not sync folders, and there its files are what is forced. Should the
+/// replace still be lost, the retained original has the photo. The file that goes is the recorded
+/// one, by its identity and its content (on FAT and exFAT by all of its identity but the number that
+/// a rename changes there); it is held open from the check to its removal, so that it is no other.
 /// What cannot be established keeps it.
 ///
 /// The journal says so before the file goes. An interruption leaves a complete file or none.
 fn remove_moved_aside(ctx: &CommitContext<'_>, record: &mut TransactionRecord, flushed: bool) -> Result<Removal> {
-    use RefusalCode::{BackupFailed, FolderCheck, NeededForRecovery, NotRecorded, NotTheRecordedFile};
+    use RefusalCode::{BackupFailed, NeededForRecovery, NotRecorded, NotTheRecordedFile};
     let photo = PathBuf::from(&record.path);
     let (Some(aside), Some(folder)) = (record.api_backup_path.clone().map(PathBuf::from), photo.parent()) else {
         return refuse_removal(NotRecorded, "no replace kept a photo");
@@ -3448,12 +3472,6 @@ fn remove_moved_aside(ctx: &CommitContext<'_>, record: &mut TransactionRecord, f
         return refuse_removal(
             NeededForRecovery,
             "the write or restore that it is of is not settled; decide in the Recovery view first",
-        );
-    }
-    if !fsops::replaced_may_go(folder)? {
-        return refuse_removal(
-            FolderCheck,
-            "a power cut after its removal has not been tested on the file system of this folder",
         );
     }
     if !fsops::identity(&photo)?.is_some_and(|found| found.regular) {
@@ -3508,9 +3526,9 @@ fn remove_moved_aside(ctx: &CommitContext<'_>, record: &mut TransactionRecord, f
     }
     let flushed = flushed
         || (fsops::flush_path(&photo).is_ok()
-            && fsops::sync_dir(folder)
+            && fsops::sync_dir_where_supported(folder)
             && fsops::flush_path(copy).is_ok()
-            && fsops::sync_dir(&batch_dir));
+            && fsops::sync_dir_where_supported(&batch_dir));
     if !flushed {
         return removal_failed("the photo, its retained original or their folders could not be forced to the disk");
     }
@@ -3729,10 +3747,6 @@ pub struct Retained {
     pub batches: Vec<RetainedBatch>,
     pub unrecorded: Vec<UnrecordedCopy>,
     pub replaced: Vec<ReplacedPhoto>,
-    /// Why the replaced photos of this folder stay, also on request: a power cut after their
-    /// removal was not tested on its file system (SPEC.md §9.4). `None` where they can go, and
-    /// where there are none.
-    pub replaced_stay: Option<String>,
 }
 
 /// What still needs retained originals: "Cleanup is explicit and can't remove evidence that an
@@ -3858,9 +3872,6 @@ pub fn retained(store: &Store, folder: &Path) -> Result<Retained> {
             photo: found.original_path,
             transaction_id: found.transaction_id,
         });
-    }
-    if !result.replaced.is_empty() {
-        result.replaced_stay = fsops::replaced_stays(folder)?;
     }
     let mut batches: HashMap<String, RetainedBatch> = HashMap::new();
     for (copy, bytes) in found {
@@ -4031,19 +4042,39 @@ fn remove_recorded(ctx: &CommitContext<'_>, backup: &BackupRecord, batch_dir: &P
     }
     ctx.at(Step::RetainedRemoved)?;
     fsops::sync_dir(batch_dir);
-    // The batch's own folder goes with its last copy: only an empty folder can be removed like
-    // this. While a batch still runs, it may be about to put a copy there ([`remove_batch_folder`]
-    // at its end).
+    // The batch's own folder goes with its last copy, and FastTagger's folders above it when
+    // nothing else is in them: only empty folders can be removed like this. While a batch still
+    // runs, it may be about to put a copy there ([`remove_empty_work_folders`] at its end).
     if ctx.store.batch(&backup.batch_id)?.is_some_and(|batch| batch.finished) {
-        let _ = fsops::remove_own_dir(batch_dir);
+        match batch_dir.ancestors().nth(3) {
+            Some(folder) => remove_empty_work_folders(folder, &backup.batch_id),
+            None => {
+                let _ = fsops::remove_own_dir(batch_dir);
+            }
+        }
     }
     Ok(Removal::Removed { bytes })
 }
 
-/// Removes the folder of a batch's retained originals next to the photos of `folder` where the
-/// batch has ended and nothing is in it: after a write whose settings keep no copy. Best effort.
-pub(crate) fn remove_batch_folder(folder: &Path, batch_id: &str) {
-    let _ = fsops::remove_own_dir(&originals_in(folder).join(batch_id));
+/// Removes what a batch that has ended left empty of FastTagger's own folders next to the photos of
+/// `folder`: the batch's folder of retained originals, the folder of all of them, the staging
+/// folder, and FastTagger's own folder itself (SPEC.md §8.8: a committed write leaves no file of
+/// FastTagger's beside the photos, and with the setting off no copy either). Only an empty folder
+/// goes, with the AppleDouble companions of what was in it; one that holds anything stays as it is,
+/// with everything in it. Best effort.
+///
+/// A transaction of another FastTagger that makes its staging folder in the same moment may find
+/// the folder above it gone, and fails then before its photo is touched.
+pub(crate) fn remove_empty_work_folders(folder: &Path, batch_id: &str) {
+    let originals = originals_in(folder);
+    for dir in [
+        originals.join(batch_id),
+        originals,
+        staging_in(folder),
+        folder.join(WORK_FOLDER),
+    ] {
+        let _ = fsops::remove_own_dir(&dir);
+    }
 }
 
 /// The retained copy of a record, as it is on disk: its folder and its identity, when what is in
@@ -4290,23 +4321,26 @@ mod tests {
         };
         let (photos, own) = (Path::new("photos"), Path::new("photos/.fasttagger/originals"));
 
+        use FolderSync::{Done, Failed, Unsupported};
         // Another failure is asked again for the next photo.
-        assert!(!synced_in(&folders, photos, sync(Err(failed()))));
-        assert!(!synced_in(&folders, photos, sync(Err(failed()))));
+        assert_eq!(synced_in(&folders, photos, sync(Err(failed()))), Failed);
+        assert_eq!(synced_in(&folders, photos, sync(Err(failed()))), Failed);
         assert_eq!(asked.get(), 2);
         // A file system that does not sync folders is asked once in the action, for that folder only.
-        assert!(!synced_in(&folders, photos, sync(Err(unsupported()))));
-        assert!(!synced_in(&folders, photos, sync(Ok(()))));
+        assert_eq!(synced_in(&folders, photos, sync(Err(unsupported()))), Unsupported);
+        assert_eq!(synced_in(&folders, photos, sync(Ok(()))), Unsupported);
         assert_eq!(asked.get(), 3);
-        assert!(synced_in(&folders, own, sync(Ok(()))));
+        assert_eq!(synced_in(&folders, own, sync(Ok(()))), Done);
         assert_eq!(asked.get(), 4);
         // The next action, and a folder that is opened anew, ask again.
         folders.begin_action();
-        assert!(synced_in(&folders, photos, sync(Ok(()))));
-        assert!(!synced_in(&folders, own, sync(Err(unsupported()))));
+        assert_eq!(synced_in(&folders, photos, sync(Ok(()))), Done);
+        assert_eq!(synced_in(&folders, own, sync(Err(unsupported()))), Unsupported);
         folders.forget(own);
-        assert!(synced_in(&folders, own, sync(Ok(()))));
+        assert_eq!(synced_in(&folders, own, sync(Ok(()))), Done);
         assert_eq!(asked.get(), 7);
+        // Only a failure keeps the folder from being on the disk as far as it can be.
+        assert!(Done.as_far_as_supported() && Unsupported.as_far_as_supported() && !Failed.as_far_as_supported());
 
         for (answer, said) in [
             (unsupported(), true),
@@ -4315,5 +4349,10 @@ mod tests {
         ] {
             assert_eq!(fsops::folder_sync_unsupported(&answer), said, "{answer}");
         }
+        // What Windows says of the flush of a folder on a share.
+        #[cfg(windows)]
+        assert!(fsops::folder_sync_unsupported(&std::io::Error::from_raw_os_error(
+            windows_sys::Win32::Foundation::ERROR_INVALID_FUNCTION as i32
+        )));
     }
 }
