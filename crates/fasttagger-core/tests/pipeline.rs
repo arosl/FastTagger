@@ -153,9 +153,13 @@ fn a_write_prepares_verifies_commits_and_reads_back() {
         );
         let pixels = |bytes: &[u8]| jpeg_decoder::Decoder::new(bytes).decode().unwrap();
         assert!(pixels(&now) == pixels(&original), "{name}: the picture changed");
-        // The file's time is the time of the write, as with FPT, and the journal has it.
+        // The file's time is the time of the write, as with FPT, and the journal has it. FAT keeps
+        // the time in steps, so there it may be a little before the start or after the end.
         let time = modified(&photo);
-        assert!(started <= time && time <= finished, "{name}: {time:?}");
+        assert!(
+            common::written_between(&photo, started, finished),
+            "{name}: {time:?} not in {started:?}..{finished:?}"
+        );
 
         // The original is retained, exactly, and the journal tells the whole story.
         let backup = lab.engine.store().backup(&backup_id).unwrap().unwrap();
@@ -1042,6 +1046,7 @@ fn names_and_folders_with_awkward_characters_are_written_in_place() {
         return;
     }
     let lab = Lab::new();
+    let mut made = 0;
     for folder in [
         "sp ace",
         "ünï cødé ☃",
@@ -1049,13 +1054,17 @@ fn names_and_folders_with_awkward_characters_are_written_in_place() {
         "a%db %f.%e",
         "-dash",
         "#hash",
-        // Windows allows no double quote in a name.
+        // Windows allows no double quote in a name, and FAT32 and exFAT allow none on any system.
         if cfg!(windows) { "quote's" } else { "quote'\"s" },
         "amp&dollar$HOME",
         "brace{ready1}",
     ] {
         let dir = lab.photos().join(folder);
-        std::fs::create_dir(&dir).unwrap();
+        let case = format!("a folder named {folder}");
+        if !common::made_here("PIPELINE", &case, std::fs::create_dir(&dir).map_err(|e| e.to_string())) {
+            continue;
+        }
+        made += 1;
         for name in ["ünï cødé ☃.jpg", "#1 100%.jpg", "-o.jpg", "a=b;c.jpg"] {
             let photo = dir.join(name);
             std::fs::write(&photo, synth::jpeg(&synth::JpegSpec::default()).unwrap()).unwrap();
@@ -1079,8 +1088,8 @@ fn names_and_folders_with_awkward_characters_are_written_in_place() {
     }
     assert_eq!(
         common::names(&lab.photos()).len(),
-        9,
-        "no stray folder next to the nine"
+        made,
+        "no stray folder next to the ones made"
     );
 }
 

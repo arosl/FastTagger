@@ -350,7 +350,8 @@ pub fn every_name(folder: &Path) -> Vec<String> {
 }
 
 /// The step in which the file systems of the photos store a modification time, at the least: Windows
-/// rounds it up to two seconds on exFAT (observed), also the time of a write.
+/// rounds it up to two seconds on exFAT (observed), also the time of a write; Linux keeps it in two
+/// seconds on FAT32 and in hundredths of a second on exFAT, cut down.
 fn time_step() -> Duration {
     Duration::from_secs(if other_place_for_photos().is_some() { 2 } else { 0 })
 }
@@ -388,8 +389,15 @@ pub fn written_by_this_test(file: &Path) -> bool {
 /// For a write that takes longer than the fixed window of [`written_by_this_test`], as on a slow
 /// share.
 pub fn written_since(file: &Path, since: SystemTime) -> bool {
+    written_between(file, since, SystemTime::now())
+}
+
+/// Whether the file has the time of a write made between `started` and `finished`, times that the
+/// test took before and after it, but for the step in which the file system stores the time, up or
+/// down. On the tests' own disk the step is none.
+pub fn written_between(file: &Path, started: SystemTime, finished: SystemTime) -> bool {
     let time = modified(file);
-    time <= SystemTime::now() + time_step() && time + time_step() >= since
+    time <= finished + time_step() && time + time_step() >= started
 }
 
 /// The root of the repository. Cargo tells a test where its package is when it runs it; a test

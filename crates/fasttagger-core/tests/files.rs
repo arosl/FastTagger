@@ -907,7 +907,11 @@ fn records_that_name_the_photo_by_another_way_follow_too() {
     let lab = Lab::new();
     let photo = lab.photo("a.jpg", vec![xmp(&["old"]), iptc(&["old"])]);
     let way = lab.dir.beside().join("way");
-    std::os::unix::fs::symlink(lab.photos(), &way).unwrap();
+    // FAT32 and exFAT have no symbolic links.
+    let linked = std::os::unix::fs::symlink(lab.photos(), &way).map_err(|e| e.to_string());
+    if !common::made_here("FILES", "records that name the photo by a symbolic link", linked) {
+        return;
+    }
     let by_way = way.join("a.jpg");
     let original = read(&photo);
     lab.stage(&by_way, "+++first");
