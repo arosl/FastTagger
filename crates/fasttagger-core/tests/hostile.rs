@@ -1430,6 +1430,12 @@ fn damaged_indexes() {
 // As much as is accepted
 
 /// Photos near the bounds, which can be edited: everything that the app does with one is short.
+///
+/// What is judged is the work of the threads of a use, not the wall-clock time: a bound of wall-clock time failed on a
+/// host under heavy load (as in `heics_that_ask_for_much_are_used_in_a_short_time`). A use works on this thread, and a
+/// write of its photo on a thread of its own (`photo 0`), whose work is taken at each step of its transaction, where
+/// the engine's failure injection calls in. (Where the system does not give the work of a thread, `work` is the
+/// wall-clock time, and the wait of this thread for the write holds the write's time.)
 #[test]
 fn the_largest_accepted_photos_are_used_in_a_short_time() {
     let items = |count: usize| -> String { (0..count).map(|n| format!("<rdf:li>k{n}</rdf:li>")).collect() };
@@ -1482,22 +1488,35 @@ fn the_largest_accepted_photos_are_used_in_a_short_time() {
     ];
     for (what, pieces) in cases {
         let mut bench = Bench::new();
+        // The work of the thread of a write at its latest step.
+        let written = std::sync::Arc::new(std::sync::Mutex::new(Duration::ZERO));
+        let at_step = std::sync::Arc::clone(&written);
+        bench.lab.engine.set_fault(Some(Box::new(move |_| {
+            let name = std::thread::current().name().map(str::to_string);
+            if cfg!(unix) && name.is_some_and(|name| name.starts_with("photo ")) {
+                let mut latest = at_step.lock().expect("the work of a write");
+                *latest = (*latest).max(work());
+            }
+            Ok(())
+        })));
         let mut random = Random(0x5eed_1008);
         let bytes = pieces.bytes();
         let started = Instant::now();
         for _ in 0..4 {
-            let one = Instant::now();
+            let start = work();
             bench.use_photo(&mut random, &bytes);
-            bench.tally.longest = bench.tally.longest.max(one.elapsed());
+            let of_write = std::mem::take(&mut *written.lock().expect("the work of a write"));
+            bench.tally.longest = bench.tally.longest.max(work() - start + of_write);
         }
         let t = &bench.tally;
         assert!(t.whole == 4 && t.prepared > 0, "{what}: {} {}", t.whole, t.prepared);
-        assert!(t.longest < LONGEST, "{what}: {:?}", t.longest);
+        assert!(t.longest < LONGEST, "{what}: {:?} of work", t.longest);
         report(&format!(
-            "HOSTILE largest, {what}: {} KiB; {} edits planned, {} new files; a photo and its edits took {} ms at most, all {} ms",
+            "HOSTILE largest, {what}: {} KiB; {} edits planned, {} new files, {} writes; a photo and its edits took {} ms of work at most, all {} ms",
             bytes.len() / 1024,
             t.plans,
             t.prepared,
+            t.writes,
             t.longest.as_millis(),
             started.elapsed().as_millis()
         ));
