@@ -96,7 +96,7 @@ enum Ask {
 
 /// A command of the menu or of a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Command {
+pub enum Command {
     Rename,
     Copy,
     Move,
@@ -115,7 +115,7 @@ pub(crate) enum Command {
 
 impl Command {
     /// Its keys, where it has some.
-    fn keys(self) -> Option<Keys> {
+    pub(crate) fn keys(self) -> Option<Keys> {
         Some(match self {
             Command::Rename => keys::RENAME,
             Command::Trash => match cfg!(target_os = "macos") {
@@ -205,6 +205,13 @@ const MENU_LINES: &[&[(Command, &str, &str)]] = &[
         ),
     ],
 ];
+
+/// The commands of the menu of photos and their names, in its order.
+pub(crate) fn menu_lines() -> impl Iterator<Item = (Command, &'static str)> {
+    MENU_LINES
+        .iter()
+        .flat_map(|lines| lines.iter().map(|(command, name, _)| (*command, *name)))
+}
 
 /// What a click on a photo was.
 pub(crate) struct PhotoClick {
@@ -417,6 +424,20 @@ impl App {
             self.filing.focused = self.focused_photo(cursor);
             self.files_chosen(command);
         }
+    }
+
+    /// A command of the menu of photos, chosen in the menu bar: about the selected photos, as by its keys.
+    pub(crate) fn files_command(&mut self, command: Command) {
+        if self.may_file() {
+            self.filing.photos = self.shown.clone();
+            self.filing.focused = self.focused_photo(self.grid.selection().cursor());
+            self.files_chosen(command);
+        }
+    }
+
+    /// Whether a command of the menu of photos can be chosen now.
+    pub(crate) fn files_command_enabled(&self, command: Command) -> bool {
+        self.may_file() && (command != Command::PasteKeywords || self.can_paste_keywords())
     }
 
     /// The photo at this place of the grid when it is one of the selected ones, or else the first of them.

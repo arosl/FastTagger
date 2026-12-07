@@ -172,6 +172,10 @@ fn main() -> ExitCode {
                 }
                 let mut app = App::new(config, &created.egui_ctx)?;
                 app.drawn_with(drawn_with);
+                // On macOS the menus are in the menu bar (SPEC.md §12.2). A test build keeps the window's
+                // own, which its tests use as on every system.
+                #[cfg(not(feature = "ui-test"))]
+                app.install_menu_bar();
                 #[cfg(feature = "ui-test")]
                 if let Some(listener) = listener.take() {
                     attach(&created.egui_ctx, listener)?;

@@ -73,6 +73,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSDraggingSession",
     "NSEvent",
     "NSImage",
+    "NSMenu",
+    "NSMenuItem",
     "NSPasteboard",
     "NSResponder",
     "NSView",
@@ -87,6 +89,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSString",
     "NSURL",
 ] }
+# The menus of the window in the menu bar of macOS (SPEC.md §12.2): AppKit's menus behind a safe API, on the
+# objc2 above; without its GTK, which only Linux would use.
+muda = { version = "0.22", default-features = false }
 
 [dev-dependencies]
 # Disposable directories: tests never write to a fixed shared path.

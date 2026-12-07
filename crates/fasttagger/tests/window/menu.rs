@@ -7,6 +7,7 @@ use super::settings::{in_both_looks, start_in};
 use super::*;
 use eframe::egui::{OutputCommand, Theme};
 use fasttagger::desktop::Desktop;
+use fasttagger::menu_bar::{Bar, Item as MenuItem};
 use fasttagger::reveal::Request;
 use fasttagger_core::model::EditAction;
 use std::cell::RefCell;
@@ -427,4 +428,167 @@ fn window_tests_take_the_platforms_command_key_and_never_a_hard_coded_ctrl() {
         "a window test names Ctrl where the platform's command key is meant (use Modifiers::COMMAND or \"command\"; \
          a key that is Ctrl everywhere says `real-ctrl:` in a comment on its line): {found:?}"
     );
+}
+
+/// The lines that can be clicked in what `open` opens: the elements that it added, by their names.
+fn lines_of(window: &mut Window, open: impl FnOnce(&mut Window)) -> Vec<String> {
+    // Each element by the id that the screen reader is given.
+    let clickable = |window: &Window| -> Vec<(String, String)> {
+        let nodes = window.harness.root().children_recursive();
+        let nodes = nodes.map(|node| node.accesskit_node());
+        let nodes = nodes.filter(|node| {
+            matches!(
+                node.role(),
+                Role::Button | Role::CheckBox | Role::RadioButton | Role::MenuItem
+            ) && !node.is_disabled()
+        });
+        nodes
+            .map(|node| (format!("{:?}", node.id()), node.label().unwrap_or_default()))
+            .collect()
+    };
+    let before: std::collections::HashSet<_> = clickable(window).into_iter().map(|(id, _)| id).collect();
+    open(window);
+    let lines: Vec<String> = clickable(window)
+        .into_iter()
+        .filter(|(id, _)| !before.contains(id))
+        .map(|(_, label)| label)
+        .collect();
+    window.key(Key::Escape);
+    window.turn_for(Duration::from_millis(20));
+    lines
+}
+
+/// Clicks the button whose name begins so: the folder button and the button of the order name what they hold.
+fn click_named_from(window: &mut Window, start: &str) {
+    {
+        let mut found = window.harness.query_all_by_label_contains(start);
+        let button = found.find(|node| {
+            node.accesskit_node()
+                .label()
+                .is_some_and(|label| label.starts_with(start))
+        });
+        assert!(button.is_some(), "there is a button {start}…");
+        button.unwrap().click();
+    }
+    for _ in 0..4 {
+        window.harness.step();
+    }
+}
+
+fn menu_item(bar: &Bar, label: &str) -> MenuItem {
+    let found = bar.items().into_iter().find(|item| item.label == label).cloned();
+    assert!(found.is_some(), "the menu bar has {label:?}");
+    found.unwrap()
+}
+
+/// Chooses an item of the menu bar as macOS reports it, and gives the window what it gives.
+fn choose(window: &mut Window, label: &str, by_key: bool) -> usize {
+    let id = menu_item(&window.app().menu_bar(), label).id();
+    let events = window.harness.state_mut().choose_in_menu_bar(&id, by_key);
+    let given = events.len();
+    for event in events {
+        window.harness.event(event);
+    }
+    for _ in 0..4 {
+        window.harness.step();
+    }
+    given
+}
+
+/// Every line of the window's own menus is an item of the menu bar of macOS (SPEC.md §12.2), and the items
+/// do what the lines and the keys do. The bar is made on every system; macOS alone shows it.
+#[test]
+fn every_line_of_the_window_menus_is_in_the_menu_bar_and_does_what_it_does() {
+    let data = tempfile::tempdir().unwrap();
+    use_list(data.path(), "Nature\n\triver\n\tlake\n", Options::default());
+    let (photos, _) = tagged_folder();
+    let mut window = start(data.path());
+    let (desktop, asked) = desktop(|_| Ok(()));
+    window.harness.state_mut().set_desktop(desktop);
+    window.choose_for("keywords");
+    window.open(photos.path());
+    window.select("IMG_00001.jpg");
+    window.until("the order is known", |app| menu_item(&app.menu_bar(), "Name").enabled);
+    assert!(
+        !window.app().has_menu_bar(),
+        "only macOS has a menu bar, and only the program installs it"
+    );
+
+    let mut lines = Vec::new();
+    lines.extend(lines_of(&mut window, |window| window.click("Menu")));
+    lines.extend(lines_of(&mut window, |window| click_named_from(window, "Folder: ")));
+    lines.extend(lines_of(&mut window, |window| click_named_from(window, "Sort: ")));
+    lines.extend(lines_of(&mut window, |window| {
+        window.click("Options of the keyword lists")
+    }));
+    lines.extend(lines_of(&mut window, |window| window.menu_at("IMG_00001.jpg")));
+    // The control: the lines were found, of each menu.
+    for line in [
+        "Command Builder",
+        "Open Image Folder…",
+        "Descending",
+        "Include {Synonyms}",
+        "list.txt",
+        "Rotate left",
+    ] {
+        assert!(lines.iter().any(|found| found == line), "{line} is found in {lines:?}");
+    }
+    let bar = window.app().menu_bar();
+    let labels: Vec<&str> = bar.items().iter().map(|item| item.label.as_str()).collect();
+    for line in &lines {
+        // The menu of the order's last line opens the page that the bar names.
+        let line = if line == "More…" {
+            "Sort and Thumbnails…"
+        } else {
+            line.as_str()
+        };
+        assert!(
+            labels.contains(&line),
+            "{line:?} of the window's menus is in the menu bar"
+        );
+    }
+
+    // Enabled states follow the window: nothing is pending, nothing is copied.
+    assert!(!menu_item(&bar, "Write Changed Metadata").enabled);
+    assert!(!menu_item(&bar, "Paste keywords").enabled);
+    assert!(menu_item(&bar, "Show in folder").enabled);
+
+    // A click on a command of the photos is about the selected photos, as in the menu of a photo.
+    assert_eq!(choose(&mut window, "Show in folder", false), 0, "it runs");
+    window.until_status("IMG_00001.jpg is shown in its folder.");
+    assert_eq!(asked.borrow().len(), 1);
+    assert_eq!(choose(&mut window, "Copy keywords", false), 0);
+    window.until_status("1 keyword of IMG_00001.jpg was copied: river");
+    window.select("IMG_00002.jpg");
+    assert!(menu_item(&window.app().menu_bar(), "Paste keywords").enabled);
+    choose(&mut window, "Paste keywords", false);
+    window.until("it is pending", |app| app.pending_count() == 1 && app.is_read());
+    assert!(menu_item(&window.app().menu_bar(), "Write Changed Metadata").enabled);
+
+    // Its keys give the window the key press: the photos have the keyboard and take it.
+    assert_eq!(choose(&mut window, "Show in folder", true), 2, "a press and a release");
+    window.until("it is asked for", |_| asked.borrow().len() == 2);
+
+    // An item that is off is not done.
+    choose(&mut window, "Several Folders…", false);
+    assert_eq!(window.app().page(), Page::Several);
+    assert!(!menu_item(&window.app().menu_bar(), "Show in folder").enabled);
+    assert_eq!(choose(&mut window, "Show in folder", true), 0);
+    window.key(Key::Escape);
+    assert_eq!(window.app().page(), Page::Browse);
+
+    // The keys of everywhere, by a key and by a click: the larger view opens, and closes.
+    window.select("IMG_00003.jpg");
+    assert_eq!(choose(&mut window, "Larger view", true), 2);
+    assert!(window.app().larger_view().is_some());
+    assert_eq!(choose(&mut window, "Larger view", false), 2);
+    assert!(window.app().larger_view().is_none());
+
+    // Checks follow the window.
+    choose(&mut window, "Dark", false);
+    assert_eq!(menu_item(&window.app().menu_bar(), "Dark").checked, Some(true));
+    assert_eq!(menu_item(&window.app().menu_bar(), "Light").checked, Some(false));
+    choose(&mut window, "Descending", false);
+    assert!(!window.app().arrangement().ascending);
+    assert_eq!(menu_item(&window.app().menu_bar(), "Descending").checked, Some(true));
 }

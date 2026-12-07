@@ -23,6 +23,7 @@ pub mod look;
 pub mod mcp;
 #[cfg(any(test, feature = "ui-test"))]
 pub mod mcp_http;
+pub mod menu_bar;
 pub mod metadata_page;
 pub mod multi_panel;
 pub mod pages;

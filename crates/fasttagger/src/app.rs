@@ -626,6 +626,8 @@ pub struct App {
     pub(crate) has_keywords: bool,
     /// The photos take the keyboard.
     pub(crate) focus_photos: bool,
+    /// The menus in the menu bar of macOS.
+    pub(crate) menu: crate::menu_bar::MenuBar,
 }
 
 impl App {
@@ -788,6 +790,7 @@ impl App {
             focused: false,
             has_keywords: false,
             focus_photos: false,
+            menu: crate::menu_bar::MenuBar::default(),
         };
         app.apply_brightness();
         app.read_lists(None);
@@ -2780,6 +2783,7 @@ impl App {
     /// What every frame begins with.
     pub(crate) fn before_it_is_drawn(&mut self, ctx: &Context) {
         self.take_arrived();
+        self.menu_bar_step();
         let focused = ctx.input(|input| input.focused);
         if focused && !std::mem::replace(&mut self.focused, focused) {
             // The user may have edited a list file meanwhile.
@@ -2819,6 +2823,7 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
         self.release_after_drag(raw_input);
+        self.menu_bar_input(raw_input);
     }
 }
 

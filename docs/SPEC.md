@@ -1407,6 +1407,15 @@ The selection is read at interactive priority. The grid never needs full metadat
   tri-state, a search that keeps the ancestors as context) and the **editable Pending Changes
   table**,
 - a native file dialog,
+- on macOS, the **system menu bar** with every command of the window's own menus (the "Menu" button,
+  the folder button's menu, the menu of the order, the options of the keyword lists, the menu of a
+  photo), at the usual places (the application menu, File, Edit, View, Photo, Metadata, Window, Help),
+  with the system's own items and Mac key equivalents. An item whose keys the window has gives the
+  window that key press, so the window's own rules (§3.8) decide what it does, and no key does two
+  things. Enabled and checked states follow the window. The window then has no "Menu" button; the
+  buttons of the work (the folder button, Sort, the pending changes) stay. Other systems keep the
+  window's own menus. Reason: Mac users look for commands in the menu bar, and macOS gives its own
+  items, key equivalents and accessibility there.
 - worker results delivered without blocking (§11.4),
 - light and dark themes with readable contrast (a test checks every pair of text and ground),
 - names and states for a screen reader on everything that can be used.

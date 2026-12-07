@@ -42,8 +42,8 @@ impl Default for Geometry {
     }
 }
 
-/// What the user asked for in the bars, once they are drawn.
-enum Ask {
+/// What the user asked for in the bars, once they are drawn, or in the menu bar of macOS.
+pub(crate) enum Ask {
     Folder,
     Open(Vec<PathBuf>),
     Page(Page),
@@ -169,36 +169,77 @@ impl App {
         self.restore_question(ui, &mut asks);
         self.files_questions(ui);
         for ask in asks {
-            match ask {
-                Ask::Folder => self.ask_folder(),
-                Ask::Open(folders) => self.open_folders(folders),
-                Ask::Page(page) => self.open_page(page),
-                Ask::Write => self.write(),
-                Ask::Cancel => self.worker.cancel(),
-                Ask::LargerView => self.toggle_larger_view(),
-                Ask::Slideshow => self.start_slideshow(),
-                Ask::ExportSlideshow => self.ask_export_folder(),
-                Ask::StopExport => self.stop_export(),
-                Ask::MultiTagger => self.open_multi_tagger(),
-                Ask::AddList => self.ask_keyword_list(),
-                Ask::ExportSettings => self.ask_settings_file(),
-                Ask::KeepSettingsBeside => self.keep_settings_beside(),
-                Ask::PutAway(about) => self.put_away(about),
-                Ask::Grouped(grouped) => self.set_grouped(grouped),
-                Ask::Sort(by, ascending) => self.sort_by(by, ascending),
-                Ask::RestoreLast => self.restore_last(),
-                Ask::Keys => self.open_keys(),
-                Ask::RestoreBatch(confirmed) => match confirmed {
-                    None => self.confirm_restore = true,
-                    Some(false) => self.confirm_restore = false,
-                    Some(true) => self.restore_batch(),
-                },
-                Ask::Brightness(brightness) => {
-                    self.look.brightness = brightness;
-                    self.apply_brightness();
-                }
+            self.asked(ask);
+        }
+    }
+
+    /// Does what was asked for in the bars or in the menu bar.
+    pub(crate) fn asked(&mut self, ask: Ask) {
+        match ask {
+            Ask::Folder => self.ask_folder(),
+            Ask::Open(folders) => self.open_folders(folders),
+            Ask::Page(page) => self.open_page(page),
+            Ask::Write => self.write(),
+            Ask::Cancel => self.worker.cancel(),
+            Ask::LargerView => self.toggle_larger_view(),
+            Ask::Slideshow => self.start_slideshow(),
+            Ask::ExportSlideshow => self.ask_export_folder(),
+            Ask::StopExport => self.stop_export(),
+            Ask::MultiTagger => self.open_multi_tagger(),
+            Ask::AddList => self.ask_keyword_list(),
+            Ask::ExportSettings => self.ask_settings_file(),
+            Ask::KeepSettingsBeside => self.keep_settings_beside(),
+            Ask::PutAway(about) => self.put_away(about),
+            Ask::Grouped(grouped) => self.set_grouped(grouped),
+            Ask::Sort(by, ascending) => self.sort_by(by, ascending),
+            Ask::RestoreLast => self.restore_last(),
+            Ask::Keys => self.open_keys(),
+            Ask::RestoreBatch(confirmed) => match confirmed {
+                None => self.confirm_restore = true,
+                Some(false) => self.confirm_restore = false,
+                Some(true) => self.restore_batch(),
+            },
+            Ask::Brightness(brightness) => {
+                self.look.brightness = brightness;
+                self.apply_brightness();
             }
         }
+    }
+
+    /// The lines of the folder button's list of recent folders: their names, and the folders.
+    pub(crate) fn recent_lines(&self) -> Vec<(String, Vec<PathBuf>)> {
+        let line = |folders: &Vec<PathBuf>| {
+            let label = match folders.as_slice() {
+                [one] => file_name(&one.to_string_lossy()),
+                many => folders_label(many),
+            };
+            (label, folders.clone())
+        };
+        self.recent.iter().map(line).collect()
+    }
+
+    /// The lines of the folder button's list of subfolders; none while no folder is open.
+    pub(crate) fn subfolder_lines(&self) -> Option<Vec<(String, Vec<PathBuf>)>> {
+        if self.folders.is_empty() {
+            return None;
+        }
+        let line = |folder: &PathBuf| (file_name(&folder.to_string_lossy()), vec![folder.clone()]);
+        Some(self.around.down.iter().map(line).collect())
+    }
+
+    /// What the photos can be sorted by in the menu of the order: the name, the date taken, the date of the
+    /// file, and a field that was chosen on the page, as long as it is in use.
+    pub(crate) fn sort_lines(&self) -> Vec<(SortBy, String)> {
+        let first = &self.arrangement().first.by;
+        let mut lines = vec![
+            (SortBy::FileName, "Name".to_string()),
+            (SortBy::DateTaken, DATE_TAKEN.to_string()),
+            (SortBy::FileDate, DATE_CHANGED.to_string()),
+        ];
+        if let SortBy::Field(_) = first {
+            lines.push((first.clone(), self.sorted_by().to_string()));
+        }
+        lines
     }
 
     /// The keyword panel at the right, beside the photos or the larger view; one panel, as wide in both.
@@ -334,7 +375,10 @@ impl App {
             self.sort_menu(ui, asks);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.more_menu(ui, asks);
+                // On a Mac the menu bar holds the same commands (crate::menu_bar).
+                if !self.has_menu_bar() {
+                    self.more_menu(ui, asks);
+                }
                 if self.writing {
                     if theme::button(ui, "Cancel", true)
                         .on_hover_text("No further photo is started. What was not started stays staged.")
@@ -441,20 +485,9 @@ impl App {
                         }
                     });
             };
-            let recent = self.recent.iter().map(|folders| {
-                let label = match folders.as_slice() {
-                    [one] => file_name(&one.to_string_lossy()),
-                    many => folders_label(many),
-                };
-                (label, folders.clone())
-            });
-            list(ui, "Recent folders", "No folder was opened yet.", recent.collect());
-            if !self.folders.is_empty() {
-                let down = self.around.down.iter().map(|folder| {
-                    let label = file_name(&folder.to_string_lossy());
-                    (label, vec![folder.clone()])
-                });
-                list(ui, "Subfolders", "There is no subfolder.", down.collect());
+            list(ui, "Recent folders", "No folder was opened yet.", self.recent_lines());
+            if let Some(down) = self.subfolder_lines() {
+                list(ui, "Subfolders", "There is no subfolder.", down);
             }
         });
     }
@@ -509,17 +542,8 @@ impl App {
             ui.set_min_width(220.0);
             ui.label(theme::strong("Sort by", SMALL).color(c.quiet));
             let first = &arrangement.first.by;
-            let mut lines = vec![
-                (SortBy::FileName, "Name"),
-                (SortBy::DateTaken, DATE_TAKEN),
-                (SortBy::FileDate, DATE_CHANGED),
-            ];
-            // A field that was chosen on the page is there too, as long as it is in use.
-            if let SortBy::Field(_) = first {
-                lines.push((first.clone(), self.sorted_by()));
-            }
             // A choice by the keyboard closes the menu too.
-            for (by, name) in lines {
+            for (by, name) in self.sort_lines() {
                 if ui.radio(*first == by, name).clicked() {
                     asks.push(Ask::Sort(Some(by), None));
                     ui.close();
