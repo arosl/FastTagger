@@ -87,7 +87,9 @@ See [Linux and macOS with Nix](docs/INSTALL.md#linux-and-macos-with-nix).
 
 Start FastTagger. Click the folder button at the top left, then **Open Image Folder…**. FastTagger
 shows the JPEG, PNG and HEIC photos of the folder. The same button has the recent folders and the
-subfolders. **Several Folders…** shows the photos of more than one folder.
+subfolders. To open more than one folder, select the folders together in the dialog of
+**Open Image Folder…**, or add them on the page **Several Folders…**. FastTagger shows their photos
+together. It does not add the subfolders.
 
 You can also give a folder when you start FastTagger: `fasttagger /path/to/photos`.
 

@@ -63,7 +63,7 @@ pub struct FolderRequest {
     pub several: bool,
     /// The folder that the dialog begins in.
     pub start: Option<PathBuf>,
-    /// The title of the dialog, where it is not one for photos.
+    /// The title of the dialog, where it is not the usual one for photo folders.
     pub title: Option<&'static str>,
 }
 
@@ -1421,13 +1421,14 @@ impl App {
     // ---------------------------------------------------------------------------------------------
     // Folders
 
-    /// Asks for a folder to open.
+    /// Asks for a folder to open, or for several, which open together as from the page "Several
+    /// Folders" (SPEC.md §3.2). The folders in them are not opened.
     pub(crate) fn ask_folder(&mut self) {
         let post = self.post.clone();
         let request = FolderRequest {
-            several: false,
+            several: true,
             start: self.folders.first().cloned(),
-            title: None,
+            title: Some("Open Image Folders"),
         };
         (self.pick_folder)(request, Box::new(move |choice| post.send(Arrived::Folders(choice))));
     }

@@ -296,6 +296,100 @@ fn several_folders_are_shown_merged_or_in_groups_and_are_tagged_and_written_toge
     });
 }
 
+/// "Open Image Folder…" asks the dialog for several folders: one chosen opens as always, two
+/// unrelated ones open together as from the page "Several Folders", without the folders in them
+/// (SPEC.md §3.2).
+#[test]
+fn open_image_folder_takes_several_unrelated_folders_and_opens_them_together() {
+    let data = tempfile::tempdir().unwrap();
+    use_list(data.path(), "together\n", Options::default());
+    // Unrelated: neither is in the other, and their parents differ.
+    let place = tempfile::tempdir().unwrap();
+    let x = photo_folder(&place.path().join("one"), "x", &[("p1", ""), ("p3", "")]);
+    let inside = photo_folder(&x, "inside", &[("p9", "")]);
+    let y = photo_folder(&place.path().join("two"), "y", &[("p2", "")]);
+    let photos = [x.join("p1.jpg"), x.join("p3.jpg"), y.join("p2.jpg")];
+    let read = |photo: &PathBuf| std::fs::read(photo).unwrap();
+    let originals: Vec<Vec<u8>> = photos.iter().map(read).collect();
+    let untouched = read(&inside.join("p9.jpg"));
+    // The dialog answers with one folder first, then with two.
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let answers = Arc::new(Mutex::new(vec![vec![y.clone(), x.clone()], vec![x.clone()]]));
+    let picker: FolderPicker = {
+        let asked = asked.clone();
+        Box::new(move |request, done| {
+            asked.lock().unwrap().push(request);
+            done(answers.lock().unwrap().pop().unwrap_or_default());
+        })
+    };
+    let mut window = start_with(data.path(), picker, no_file(), None);
+    window.choose_for("keywords");
+
+    // One folder: as always, with the folders around it and one entry in the recent folders.
+    window.click("Open Image Folder…");
+    window.until("it is open", |app| app.entries().len() == 2 && app.is_read());
+    assert_eq!(window.app().folders(), std::slice::from_ref(&x));
+    window.until_enabled("Up one folder");
+    assert!(window.has(Role::Button, "Next folder"));
+    window.until("it is recent", |app| app.recent().first() == Some(&vec![x.clone()]));
+
+    // Two folders: together, merged, without the folders around them or in them.
+    window.click("Folder: x");
+    window.click("Open Image Folder…");
+    window.until("they are open", |app| app.entries().len() == 3 && app.is_read());
+    {
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        for request in asked.iter() {
+            assert!(request.several, "the dialog may give several folders");
+            assert_eq!(request.title, Some("Open Image Folders"));
+        }
+        assert_eq!(asked[1].start.as_ref(), Some(&x), "it begins in what is open");
+    }
+    assert_eq!(
+        window.app().folders(),
+        [x.clone(), y.clone()],
+        "in the order of their groups"
+    );
+    assert_eq!(window.app().folder_status(), "3 photos in 2 folders");
+    for label in ["Previous folder", "Next folder", "Up one folder"] {
+        assert!(!window.has(Role::Button, label), "{label}");
+    }
+    let merged = [0, 2, 1].map(|at: usize| photos[at].clone());
+    assert_eq!(window.paths(), merged);
+    assert!(window.groups().is_empty());
+
+    // Photos of both are tagged, shown in groups, and written together.
+    window.key_with(Modifiers::SHIFT, Key::ArrowRight);
+    window.key_with(Modifiers::SHIFT, Key::ArrowRight);
+    window.until("they are read", |app| app.selection().len() == 3 && app.is_read());
+    window.tick("together");
+    window.tick("Grouped by folder");
+    let grouped = photos.clone();
+    window.until("they are in groups", move |app| {
+        app.entries().iter().map(|entry| &entry.path).eq(grouped.iter())
+    });
+    assert_eq!(window.groups(), ["x", "y"]);
+    assert_eq!(window.app().selection(), [0, 1, 2]);
+    window.stage(3);
+    assert_eq!(window.write(), "3 photos written.");
+    for (photo, original) in photos.iter().zip(&originals) {
+        let now = read(photo);
+        assert!(now.windows(8).any(|part| part == b"together"), "{photo:?}");
+        assert_ne!(now, *original, "{photo:?}");
+    }
+    assert_eq!(read(&inside.join("p9.jpg")), untouched, "a folder inside is not opened");
+
+    // The pair is one entry of the recent folders.
+    let pair = vec![x.clone(), y.clone()];
+    window.until("the pair is recent", move |app| app.recent().first() == Some(&pair));
+    assert_eq!(
+        window.app().recent().len(),
+        2,
+        "one entry for the pair, one for the folder before"
+    );
+}
+
 #[test]
 fn ten_thousand_photos_in_twenty_folders_are_shown_in_groups_and_merged() {
     let data = tempfile::tempdir().unwrap();

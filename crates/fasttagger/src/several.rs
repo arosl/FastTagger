@@ -15,6 +15,11 @@ impl App {
         &self.several
     }
 
+    /// What was opened recently, the latest first: each entry is the folders opened together.
+    pub fn recent(&self) -> &[Vec<PathBuf>] {
+        &self.recent
+    }
+
     /// The page begins with what is open.
     pub(crate) fn open_several(&mut self) {
         self.several.clone_from(&self.folders);

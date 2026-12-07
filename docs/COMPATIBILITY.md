@@ -145,7 +145,7 @@ different. The main reasons are these:
 | A changed cell is staged only if the photo still holds what the cell showed. | | No edit replaces another edit without a word. |
 | The recent folders show full paths. A folder that is gone stays in the list. No folder opens at the start. | | Two folders can have the same name. A network drive does not make the start slow. |
 | The folder buttons sort numbers in names by their value and do not follow links. | | The photos have the same order. A scan does not follow links. |
-| Several folders are selected on a page with the dialogs of the system. A box above the photos groups them. | Shows a tree of all folders with boxes, after a setting. A right-click menu groups them. | The dialog of the system shows the places that you know. |
+| Several folders are selected together in the dialog of Open Image Folder, or on a page with the dialogs of the system. Subfolders are not added. A box above the photos groups them. | Shows a tree of all folders with boxes, after a setting. A right-click menu groups them. | The dialog of the system shows the places that you know. |
 | Thumbnails start at 192 pixels, and the photos fill each row. | Starts at 160 pixels. | Four large photos fit next to the panel. |
 | Numbers in values are sorted as numbers. A photo without a value comes first. | Sorts 10 before 9. | The order is the expected order. |
 | Promoted photos are at the top in both directions. | Puts them at the end when the order is descending. | The guide of FastPhotoTagger says "to the top". |

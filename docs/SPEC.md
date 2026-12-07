@@ -192,6 +192,12 @@ search index with FPT's search grammar, Metadata Explorer and CSV export, and th
 *viewable* formats may be added; each extra *editable* format needs its own suite and its own native
 reader and writer.
 
+**Opening folders.** The system dialog that opens a folder takes one folder or several. One folder
+opens alone, with its neighbours and its subfolders as a way to go on. Several folders open together,
+as from the page of several folders: merged or grouped by folder, with one entry in the recent
+folders. A subfolder is opened only when it is chosen too. Unrelated folders (two archives of one
+day, kept apart by photographer) are tagged together in this way.
+
 ### 3.3 View All Metadata
 
 View All Metadata shows what is on disk. It shows the **standard EXIF, IPTC and XMP** tags, and it
