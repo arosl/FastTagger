@@ -73,6 +73,8 @@ struct Sent {
     photo: PathBuf,
     text: String,
     then: Then,
+    /// [`App::staging_said`] before it was sent.
+    said: u64,
 }
 
 /// What happens when an entry has been staged.
@@ -424,6 +426,7 @@ impl App {
                     photo,
                     text,
                     then,
+                    said: self.staging_said,
                 });
                 Sending::Sent
             }
@@ -501,7 +504,7 @@ impl App {
             }
             (None, Some(tagging)) => {
                 tagging.waiting = None;
-                self.notice(About::Staging, "", false);
+                self.staging_went_through(sent.said);
                 match sent.then {
                     Then::Step(step) if self.move_tagged(step) => {}
                     Then::Field(field_id) => {
@@ -512,7 +515,7 @@ impl App {
                 }
             }
             (None, None) => {
-                self.notice(About::Staging, "", false);
+                self.staging_went_through(sent.said);
                 self.refresh_view();
             }
         }

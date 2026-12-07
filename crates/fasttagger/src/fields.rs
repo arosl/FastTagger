@@ -44,6 +44,8 @@ pub(crate) struct Fields {
 struct Sent {
     photos: Vec<PathBuf>,
     entries: Vec<(String, String)>,
+    /// [`App::staging_said`] before it was sent.
+    said: u64,
 }
 
 impl Fields {
@@ -86,15 +88,20 @@ fn box_id(field_id: &str, number: u64) -> Id {
 }
 
 impl App {
-    /// What the box of a field shows: what was typed, what is on its way to be staged or was staged,
-    /// or else what the photos hold.
+    /// What the box of a field shows: what was typed, or else [`Self::untyped_text`].
     fn box_text(&self, field: &SelectionField) -> String {
+        let typed = self.fields.typed.get(&field.field_id);
+        typed.map_or_else(|| self.untyped_text(field).to_string(), String::clone)
+    }
+
+    /// What the box shows while nothing is typed into it: what is on its way to be staged or was
+    /// staged, or else what the photos held when they were read last. Typed text is a change when it
+    /// differs from this: the last reading is older than a staging until the photos are read again.
+    fn untyped_text<'a>(&'a self, field: &'a SelectionField) -> &'a str {
         let id = field.field_id.as_str();
-        let fields = &self.fields;
-        let typed = fields.typed.get(id);
-        let sent = || fields.on_its_way(id, &self.shown);
-        let shown = typed.or_else(sent).or_else(|| fields.settled.get(id));
-        shown.map_or_else(|| value_of(field).to_string(), String::clone)
+        let sent = self.fields.on_its_way(id, &self.shown);
+        let newer = sent.or_else(|| self.fields.settled.get(id));
+        newer.map_or_else(|| value_of(field), String::as_str)
     }
 
     /// Something is typed into a box that the photos do not hold, and it is not staged.
@@ -107,7 +114,7 @@ impl App {
 
     fn field_changed(&self, field: &SelectionField) -> bool {
         let typed = self.fields.typed.get(&field.field_id);
-        typed.is_some_and(|text| text != value_of(field))
+        typed.is_some_and(|text| text != self.untyped_text(field))
     }
 
     /// Can a field be typed into: it is not refused for every photo, and not every photo is.
@@ -141,6 +148,8 @@ impl App {
     /// leaving the photos.
     fn stage_fields(&mut self, only: Option<&str>, asked: bool) -> bool {
         let Some(view) = &self.view else { return true };
+        // Before the notice below: the answer to what is sent here must leave it.
+        let said = self.staging_said;
         let mut entries = Vec::new();
         let mut same = Vec::new();
         let mut emptied = Vec::new();
@@ -153,7 +162,7 @@ impl App {
                 continue;
             };
             let clears = matches!(plan::parse_entry(text, field.kind), Ok(EditAction::Clear));
-            if text == value_of(field) {
+            if text == self.untyped_text(field) {
                 same.push(id.to_string());
             } else if clears && !asked {
                 emptied.push((id.to_string(), field.label.clone()));
@@ -196,7 +205,7 @@ impl App {
                     self.fields.typed.remove(id);
                     self.fields.notes.insert(id.clone(), ("Staging…".to_string(), false));
                 }
-                self.fields.sent.push_back(Sent { photos, entries });
+                self.fields.sent.push_back(Sent { photos, entries, said });
                 true
             }
             Err(why) => {
@@ -274,7 +283,7 @@ impl App {
             }
         }
         if notices.is_empty() {
-            self.notice(About::Staging, "", false);
+            self.staging_went_through(sent.said);
         } else {
             self.notice(About::Staging, notices.join(" "), true);
         }

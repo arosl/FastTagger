@@ -448,6 +448,8 @@ struct Staging {
     touched: Touched,
     /// The keywords that it ticked.
     used: Vec<Vec<String>>,
+    /// [`App::staging_said`] before it was sent.
+    said: u64,
 }
 
 impl Panel {
@@ -538,6 +540,8 @@ pub struct App {
     pub(crate) notices: Vec<Notice>,
     /// What was put away and is the same still.
     put_away: Vec<Notice>,
+    /// How many notices about staging there have been: see [`App::staging_went_through`].
+    pub(crate) staging_said: u64,
     /// Staged operations that wait for "Write Changed Metadata".
     pub(crate) pending_count: usize,
     /// A write is running.
@@ -736,6 +740,7 @@ impl App {
             engine: None,
             notices: Vec::new(),
             put_away: Vec::new(),
+            staging_said: 0,
             pending_count: 0,
             writing: false,
             write_status: String::new(),
@@ -1059,7 +1064,16 @@ impl App {
         self.notices.retain(|shown| shown.about != about);
         self.put_away.retain(|gone| gone.about != about || *gone == notice);
         if !notice.text.is_empty() && !put_away {
+            self.staging_said += u64::from(about == About::Staging);
             self.notices.push(notice);
+        }
+    }
+
+    /// A staging was done as asked: the notice about an earlier one goes. One that came after this
+    /// staging was sent, when [`Self::staging_said`] was `said`, stays.
+    pub(crate) fn staging_went_through(&mut self, said: u64) {
+        if self.staging_said == said {
+            self.notice(About::Staging, "", false);
         }
     }
 
@@ -2466,7 +2480,13 @@ impl App {
                 self.arranging.untouched = false;
                 let photos = choice.photos.clone();
                 let touched = choice.sent();
-                self.panel.staging.push_back(Staging { photos, touched, used });
+                let said = self.staging_said;
+                self.panel.staging.push_back(Staging {
+                    photos,
+                    touched,
+                    used,
+                    said,
+                });
                 self.panel.note = "Staging…".to_string();
                 self.panel.note_problem = false;
                 true
@@ -2507,7 +2527,7 @@ impl App {
             self.read_lists(None);
         } else if let Ok(report) = result {
             choice::remember(&mut self.look.used, staging.used);
-            self.notice(About::Staging, "", false);
+            self.staging_went_through(staging.said);
             let staged: HashSet<&str> = report.staged.iter().map(|op| op.path.as_str()).collect();
             // The panel may show other photos by now; then the status line says it.
             let mut note = match staged.len() {

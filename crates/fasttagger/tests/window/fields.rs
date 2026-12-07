@@ -290,6 +290,51 @@ fn an_emptied_box_takes_the_value_out_only_by_change_or_ctrl_s() {
     );
 }
 
+/// A box is compared with what it shows, not with what was read last: while a staging is not answered, and until
+/// the photos are read again, an emptied box is a change. The answer of an earlier staging leaves the later notice.
+#[test]
+fn a_box_emptied_before_the_photos_are_read_again_is_not_dropped() {
+    let data = tempfile::tempdir().unwrap();
+    let (photos, _) = tagged_folder();
+    let mut window = start(data.path());
+    window.open(photos.path());
+    window.add_to("Title", "Dawn");
+    window
+        .hold
+        .arm_at(|seen| matches!(seen, Seen::Worker(Evt::Staged { .. })));
+    window.key_with(Modifiers::COMMAND, Key::S);
+    assert!(window.hold.reached(), "the worker answers the staging");
+    window.empty_box("Title");
+    window.click_photo("IMG_00002.jpg", Modifiers::NONE);
+    assert!(window.says("Not staged: Title emptied"), "{:?}", window.app().notices());
+    window.hold.release();
+    window.until_staged(1);
+    assert!(window.says("Not staged: Title emptied"), "{:?}", window.app().notices());
+
+    // Answered, and the photos not read again: Ctrl-S takes the value out.
+    window.select("IMG_00003.jpg");
+    window.add_to("Title", "Noon");
+    window
+        .hold
+        .arm_at(|seen| matches!(seen, Seen::Worker(Evt::View { .. })));
+    window.key_with(Modifiers::COMMAND, Key::S);
+    // The window asks for the new reading when it takes the answer, so it goes on turning first.
+    window.until("it is answered", |app| app.pending_count() == 2 && !app.is_staging());
+    assert!(window.hold.reached(), "the worker reads the photo again");
+    window.empty_box("Title");
+    window.key_with(Modifiers::COMMAND, Key::S);
+    window.hold.release();
+    window.until_staged(3);
+    assert_eq!(
+        staged(data.path()),
+        [
+            row("IMG_00001.jpg", "title", "Dawn"),
+            row("IMG_00003.jpg", "title", "Noon"),
+            row("IMG_00003.jpg", "title", ""),
+        ]
+    );
+}
+
 /// A field's button reads Append for a `+++` entry, Remove for a `---` entry and Change for any other, as FPT 4.3's
 /// does (SPEC.md §3.6); the one that is pressed stages the edit of that kind.
 #[test]
