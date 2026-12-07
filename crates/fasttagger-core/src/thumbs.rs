@@ -379,6 +379,154 @@ impl Around {
     }
 }
 
+/// A place that a tree of folders begins at: one that the system lists for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// What the user knows it by.
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// The folders in `folder` that a user can go to, by name, as the folder buttons have them: hidden
+/// folders and links are left out. Nothing else of the folder is read.
+pub fn subfolders(folder: &Path) -> Result<Vec<PathBuf>> {
+    let reader = std::fs::read_dir(folder).map_err(|e| Error::io("opening the folder", folder, &e))?;
+    let mut found: Vec<PathBuf> = reader.flatten().filter(is_place).map(|entry| entry.path()).collect();
+    found.sort_by(|a, b| natural_order(&folder_name(a), &folder_name(b)));
+    Ok(found)
+}
+
+/// The places that a tree of folders begins at, as the system lists them: the home folder, the
+/// desktop and the pictures, then the drives (Windows), or the root of the computer and the volumes
+/// and shares that are mounted (macOS, Linux). Only the lists of them are read: a drive or a share
+/// that does not answer is listed without a look into it.
+pub fn places() -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    let mut add = |name: String, path: PathBuf| {
+        if !places.iter().any(|place| place.path == path) {
+            places.push(Place { name, path });
+        }
+    };
+    let home = std::env::home_dir().filter(|home| home.is_absolute());
+    if let Some(home) = &home {
+        add("Home".to_string(), home.clone());
+    }
+    for (name, folder) in personal_folders(home.as_deref()) {
+        if folder.is_dir() {
+            add(name.to_string(), folder);
+        }
+    }
+    #[cfg(windows)]
+    for drive in fsops::drives() {
+        add(drive.to_string_lossy().into_owned(), drive);
+    }
+    #[cfg(not(windows))]
+    {
+        let (root, volumes) = mounted();
+        add(root, PathBuf::from("/"));
+        for volume in volumes {
+            add(folder_name(&volume), volume);
+        }
+    }
+    places
+}
+
+/// The desktop and the pictures of the user, where the system keeps them.
+fn personal_folders(home: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
+    let Some(home) = home else {
+        return Vec::new();
+    };
+    // The desktop's own list of the folders of the user (XDG), which may name them in the user's language.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let named = std::fs::read_to_string(home.join(".config").join("user-dirs.dirs")).unwrap_or_default();
+    let folder_of = |name: &'static str, _key: &str| -> (&'static str, PathBuf) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(path) = xdg_folder(&named, _key, home) {
+            return (name, path);
+        }
+        let folder = home.join(name);
+        // OneDrive can take the desktop and the pictures into its own folder.
+        #[cfg(windows)]
+        if !folder.is_dir()
+            && let Some(moved) = std::env::var_os("OneDrive").map(|cloud| PathBuf::from(cloud).join(name))
+            && moved.is_dir()
+        {
+            return (name, moved);
+        }
+        (name, folder)
+    };
+    vec![
+        folder_of("Desktop", "XDG_DESKTOP_DIR"),
+        folder_of("Pictures", "XDG_PICTURES_DIR"),
+    ]
+}
+
+/// A folder of the user in the XDG list `user-dirs.dirs`: a line `KEY="$HOME/Name"` or
+/// `KEY="/absolute/path"`. The home folder itself is no answer: that is where XDG puts a folder that
+/// the user does not want.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xdg_folder(named: &str, key: &str, home: &Path) -> Option<PathBuf> {
+    let line = named
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))?;
+    let value = line.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let path = match value.strip_prefix("$HOME") {
+        Some(rest) => home.join(rest.trim_start_matches('/')),
+        None if value.starts_with('/') => PathBuf::from(value),
+        None => return None,
+    };
+    (path != home).then_some(path)
+}
+
+/// The name of the root of the computer, and the volumes and shares that are mounted, by name. They
+/// are taken from the folders that the system mounts them in, by the type that the listing gives,
+/// without a look into one.
+#[cfg(not(windows))]
+fn mounted() -> (String, Vec<PathBuf>) {
+    let mut root = "/".to_string();
+    let mut volumes = Vec::new();
+    let mut take = |folder: &Path, root: &mut String| {
+        let Ok(reader) = std::fs::read_dir(folder) else { return };
+        for entry in reader.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else { continue };
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            if kind.is_symlink() {
+                // macOS puts the startup volume here as a link to the root: it gives the root its name.
+                if std::fs::read_link(&path).is_ok_and(|target| target == Path::new("/")) {
+                    *root = folder_name(&path);
+                }
+            } else if kind.is_dir() {
+                volumes.push(path);
+            }
+        }
+    };
+    if cfg!(target_os = "macos") {
+        take(Path::new("/Volumes"), &mut root);
+    } else {
+        let user = std::env::var_os("USER").unwrap_or_default();
+        let mut folders = vec![
+            Path::new("/media").join(&user),
+            Path::new("/run/media").join(&user),
+            PathBuf::from("/mnt"),
+        ];
+        // The shares that the desktop mounts for the user (GVfs).
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+            folders.push(PathBuf::from(runtime).join("gvfs"));
+        }
+        if user.is_empty() {
+            folders.drain(..2);
+        }
+        for folder in folders {
+            take(&folder, &mut root);
+        }
+    }
+    volumes.sort_by(|a, b| natural_order(&folder_name(a), &folder_name(b)));
+    (root, volumes)
+}
+
 /// The cheap revision of a file from attributes that were already read.
 pub fn lightweight_revision(meta: &std::fs::Metadata) -> LightweightRevision {
     let mtime_ns = meta
@@ -3702,6 +3850,71 @@ mod tests {
         assert_eq!(merged.entries.len(), 10_000);
         assert_eq!(merged.entries[19].path, folders[19].join("IMG_0.jpg"));
         assert_eq!(merged.entries[20].path, folders[0].join("IMG_1.jpg"));
+    }
+
+    #[test]
+    fn the_subfolders_of_a_tree_are_the_folders_that_a_user_can_go_to_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["d10", "a-one", "B two", "d2", ".hidden", "d2/in 2"] {
+            std::fs::create_dir(at(name)).unwrap();
+        }
+        // A file is no folder, and a link is not followed.
+        std::fs::write(at("c.jpg"), b"x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(at("d2"), at("e-link")).unwrap();
+        assert_eq!(
+            subfolders(dir.path()).unwrap(),
+            [at("a-one"), at("B two"), at("d2"), at("d10")],
+            "by name without regard to case, numbers by their value; the folders in them are not read"
+        );
+        assert!(subfolders(&at("d2/in 2")).unwrap().is_empty());
+        let missing = subfolders(&at("gone")).unwrap_err();
+        assert!(missing.to_string().contains("gone"), "{missing}");
+    }
+
+    #[test]
+    fn the_places_of_a_tree_begin_with_the_home_folder_and_hold_the_root_of_the_computer() {
+        let found = places();
+        let home = std::env::home_dir().filter(|home| home.is_absolute());
+        if let Some(home) = home {
+            assert_eq!(
+                found[0],
+                Place {
+                    name: "Home".to_string(),
+                    path: home
+                }
+            );
+        }
+        #[cfg(unix)]
+        assert!(found.iter().any(|place| place.path == Path::new("/")), "{found:?}");
+        #[cfg(windows)]
+        assert!(
+            found.iter().any(|place| place.path.to_string_lossy().ends_with(":\\")),
+            "{found:?}"
+        );
+        let mut paths: Vec<&PathBuf> = found.iter().map(|place| &place.path).collect();
+        paths.dedup();
+        assert_eq!(paths.len(), found.len(), "each place once");
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_desktop_and_the_pictures_are_where_the_xdg_list_says() {
+        let home = Path::new("/srv/users/someone");
+        let named = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\nXDG_PICTURES_DIR=\"/srv/bilder\"\nXDG_MUSIC_DIR=\"$HOME/\"\n";
+        assert_eq!(
+            xdg_folder(named, "XDG_DESKTOP_DIR", home),
+            Some(home.join("Schreibtisch"))
+        );
+        assert_eq!(
+            xdg_folder(named, "XDG_PICTURES_DIR", home),
+            Some(PathBuf::from("/srv/bilder"))
+        );
+        // The home folder is where XDG puts a folder that is not wanted; a relative path is no answer.
+        assert_eq!(xdg_folder(named, "XDG_MUSIC_DIR", home), None);
+        assert_eq!(xdg_folder("XDG_DESKTOP_DIR=\"Desk\"", "XDG_DESKTOP_DIR", home), None);
+        assert_eq!(xdg_folder(named, "XDG_VIDEOS_DIR", home), None);
     }
 
     #[test]

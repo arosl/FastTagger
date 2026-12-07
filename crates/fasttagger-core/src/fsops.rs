@@ -791,6 +791,17 @@ pub fn free_bytes(dir: &Path) -> Result<u64> {
     win::free_bytes(dir).map_err(|e| Error::io("measuring the free space", dir, &e))
 }
 
+/// The drives of Windows as their roots (`C:\`), network drives too, as the system knows them now:
+/// none of them is read, so a drive that does not answer delays nothing.
+#[cfg(windows)]
+pub fn drives() -> Vec<PathBuf> {
+    let mask = win::drive_letters();
+    (0..26u8)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| PathBuf::from(format!("{}:\\", char::from(b'A' + bit))))
+        .collect()
+}
+
 /// Forces the content of an open file to the disk (SPEC.md §9.2). On Windows this is
 /// `FlushFileBuffers`, elsewhere `fsync`. An error means the write must be refused.
 ///
@@ -3134,8 +3145,8 @@ mod win {
         FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo, FindClose, FindCloseChangeNotification,
         FindFirstChangeNotificationW, FindFirstStreamW, FindNextChangeNotification, FindNextStreamW,
         FindStreamInfoStandard, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFinalPathNameByHandleW,
-        GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW, SetFileAttributesW,
-        SetFileInformationByHandle, VOLUME_NAME_GUID, WIN32_FIND_STREAM_DATA,
+        GetLogicalDrives, GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW,
+        SetFileAttributesW, SetFileInformationByHandle, VOLUME_NAME_GUID, WIN32_FIND_STREAM_DATA,
     };
     use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
@@ -3279,6 +3290,12 @@ mod win {
             return Err(io::Error::last_os_error());
         }
         Ok(free)
+    }
+
+    /// `GetLogicalDrives`: one bit for each drive letter that is there, `A:` in the lowest.
+    pub fn drive_letters() -> u32 {
+        // SAFETY: the call takes nothing and returns a number.
+        unsafe { GetLogicalDrives() }
     }
 
     /// `ReplaceFileW` with `dwReplaceFlags = 0`: `replacement` takes the place and the name of

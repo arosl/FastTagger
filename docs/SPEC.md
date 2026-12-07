@@ -198,6 +198,15 @@ as from the page of several folders: merged or grouped by folder, with one entry
 folders. A subfolder is opened only when it is chosen too. Unrelated folders (two archives of one
 day, kept apart by photographer) are tagged together in this way.
 
+Choosing several folders takes no more steps than in FPT. The page of several folders holds a tree of
+folders with a box at each folder, as FPT's folder dialog has, and one click beside the folder button
+opens it. The tree begins at the places that the system lists: the home folder, the desktop and the
+pictures, the drives on Windows, and the root and the mounted volumes and shares on macOS and Linux.
+It opens unfolded down to the folders that are open, which are ticked. A ticked folder does not tick
+the folders in it. A folder is read only when it is unfolded, away from the window's thread (§11.4),
+so a drive or a share that does not answer holds only its own row. The system dialog stays beside the
+tree, to add folders. The same set again is one entry of the recent folders.
+
 ### 3.3 View All Metadata
 
 View All Metadata shows what is on disk. It shows the **standard EXIF, IPTC and XMP** tags, and it

@@ -390,6 +390,162 @@ fn open_image_folder_takes_several_unrelated_folders_and_opens_them_together() {
     );
 }
 
+impl Window {
+    /// Waits until the tree has read every folder that it unfolded.
+    fn until_tree_read(&mut self) {
+        self.until("the tree is read", |app| app.tree_state().1 == 0);
+    }
+}
+
+/// The page "Several Folders" holds a tree of folders with boxes, as FPT's folder dialog does after
+/// "Select multiple image folders": folders under different parents are ticked in one place and opened
+/// together, in no more clicks than FPT takes (SPEC.md §3.2). A ticked folder does not tick the folders
+/// in it.
+#[test]
+fn folders_under_different_parents_are_ticked_in_the_tree_and_opened_together() {
+    let data = tempfile::tempdir().unwrap();
+    use_list(data.path(), "together\n", Options::default());
+    let place = tempfile::tempdir().unwrap();
+    let root = place.path().join("disk");
+    let loren = photo_folder(&root, "Photos/2026/Loren", &[("p1", ""), ("p3", "")]);
+    let other = photo_folder(&root, "Photos/2026/Other", &[("p7", "")]);
+    let sarai = photo_folder(&root, "Archive/Sarai", &[("p2", "")]);
+    let inside = photo_folder(&sarai, "inside", &[("p9", "")]);
+    std::fs::create_dir(root.join("Archive/.hidden")).unwrap();
+    std::fs::write(root.join("Archive/notes.txt"), b"no folder").unwrap();
+    let photos = [loren.join("p1.jpg"), loren.join("p3.jpg"), sarai.join("p2.jpg")];
+    let read = |photo: &PathBuf| std::fs::read(photo).unwrap();
+    let originals: Vec<Vec<u8>> = photos.iter().map(read).collect();
+    let kept = [other.join("p7.jpg"), inside.join("p9.jpg")].map(|photo| (read(&photo), photo));
+    let picker: FolderPicker = Box::new(|_, _| panic!("the tree needs no dialog of the system"));
+    let mut window = start_with(data.path(), picker, no_file(), None);
+    window.harness.state_mut().begin_tree_at(std::slice::from_ref(&root));
+    window.choose_for("keywords");
+    window.open(&other);
+
+    // One click opens the tree. It begins with what is open, unfolded down to it, as FPT's does.
+    let mut clicks = 0;
+    window.click("Several Folders");
+    clicks += 1;
+    assert_eq!(window.app().page(), Page::Several);
+    assert_eq!(window.app().several(), std::slice::from_ref(&other));
+    window.until_tree_read();
+    let folder = |parts: &[&str]| parts.iter().fold(root.clone(), |path, part| path.join(part));
+    assert_eq!(
+        window.app().tree_state().0,
+        [root.clone(), folder(&["Photos"]), folder(&["Photos", "2026"])]
+    );
+    window.all_are_named("the tree of Several Folders");
+    assert!(window.ticked("Other") && !window.ticked("Loren"));
+    assert!(window.has(Role::CheckBox, "Archive") && !window.has(Role::CheckBox, "Sarai"));
+
+    // Loren and Sarai, under different parents, in place of what is open.
+    window.tick("Other");
+    window.tick("Loren");
+    window.click("Unfold Archive");
+    window.until_tree_read();
+    window.tick("Sarai");
+    clicks += 4;
+    assert_eq!(
+        window.app().several(),
+        [sarai.clone(), loren.clone()],
+        "in the order of their groups"
+    );
+    assert!(window.ticked("Sarai") && window.ticked("Loren") && !window.ticked("Other"));
+    // Hidden folders and files are not in the tree; the folders in a ticked folder are not ticked.
+    assert!(!window.has(Role::CheckBox, ".hidden") && !window.has(Role::CheckBox, "notes.txt"));
+    window.click("Unfold Sarai");
+    window.until_tree_read();
+    assert!(window.has(Role::CheckBox, "inside") && !window.ticked("inside"));
+    window.click("Fold Sarai");
+    assert!(!window.has(Role::CheckBox, "inside"));
+    // A tick and its undoing leave the choice as it was.
+    window.tick("Other");
+    window.tick("Other");
+    assert_eq!(window.app().several(), [sarai.clone(), loren.clone()]);
+
+    window.click("Open these folders");
+    clicks += 1;
+    window.until("they are open", |app| app.entries().len() == 3 && app.is_read());
+    // FPT 4.3 on Linux, "Select multiple image folders" ticked, the folder Other open: the folder button,
+    // a click on the box of Other, on Loren's, on the sign of Archive, on Sarai's, and OK: 6 clicks.
+    const FPT_CLICKS: usize = 6;
+    assert!(clicks <= FPT_CLICKS, "{clicks} clicks, FPT takes {FPT_CLICKS}");
+    assert_eq!(window.app().page(), Page::Browse);
+    assert_eq!(window.app().folders(), [sarai.clone(), loren.clone()]);
+    assert_eq!(window.app().folder_status(), "3 photos in 2 folders");
+
+    // Photos of both are tagged and written together; the folders that were not ticked stay as they were.
+    window.key_with(Modifiers::SHIFT, Key::ArrowRight);
+    window.key_with(Modifiers::SHIFT, Key::ArrowRight);
+    window.until("they are read", |app| app.selection().len() == 3 && app.is_read());
+    window.tick("together");
+    window.stage(3);
+    assert_eq!(window.write(), "3 photos written.");
+    for (photo, original) in photos.iter().zip(&originals) {
+        let now = read(photo);
+        assert!(now.windows(8).any(|part| part == b"together"), "{photo:?}");
+        assert_ne!(now, *original, "{photo:?}");
+    }
+    for (original, photo) in &kept {
+        assert_eq!(read(photo), *original, "{photo:?} was not ticked");
+    }
+
+    // The same pair again: two clicks, as FPT's list of the current folder takes.
+    let pair = vec![sarai.clone(), loren.clone()];
+    let recent = pair.clone();
+    window.until("the pair is recent", move |app| app.recent().first() == Some(&recent));
+    window.open(&other);
+    window.click("Folder: Other");
+    let path = |folder: &PathBuf| folder.to_string_lossy().into_owned();
+    window.click(&format!(
+        "Sarai+1: {}",
+        pair.iter().map(path).collect::<Vec<_>>().join("; ")
+    ));
+    window.until("the pair is open again", |app| {
+        app.entries().len() == 3 && app.is_read()
+    });
+    assert_eq!(window.app().folders(), pair);
+}
+
+/// A folder of the tree that cannot be read says why in its place, and the rest of the tree is used as
+/// before. Without places of its own, the tree begins at the home folder of the system.
+#[cfg(unix)]
+#[test]
+fn a_folder_of_the_tree_that_cannot_be_read_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let place = tempfile::tempdir().unwrap();
+    let closed = place.path().join("closed");
+    std::fs::create_dir_all(closed.join("in it")).unwrap();
+    let open = photo_folder(place.path(), "open", &[("p1", "")]);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&closed).is_ok() {
+        // The superuser reads every folder: there is nothing to see.
+        eprintln!("NOT_RUN: this user reads a folder without permissions");
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let mut window = start_with(data.path(), picks_several(&[]), no_file(), None);
+    window.click("Several Folders");
+    window.until_view("the places are there", |window| window.has(Role::CheckBox, "Home"));
+    window.harness.state_mut().begin_tree_at(&[place.path().to_path_buf()]);
+    window.click("Back to the photos");
+    window.click("Several Folders");
+    let name = place.path().file_name().unwrap().to_string_lossy().into_owned();
+    window.click(&format!("Unfold {name}"));
+    window.until_tree_read();
+    window.click("Unfold closed");
+    window.until_tree_read();
+    assert!(
+        window.says("Cannot be read: "),
+        "the reason is in the place of its folders"
+    );
+    window.tick("open");
+    assert_eq!(window.app().several(), std::slice::from_ref(&open));
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn ten_thousand_photos_in_twenty_folders_are_shown_in_groups_and_merged() {
     let data = tempfile::tempdir().unwrap();

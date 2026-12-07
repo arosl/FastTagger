@@ -295,6 +295,13 @@ pub(crate) enum Arrived {
     Folders(Vec<PathBuf>),
     /// For the page "Several Folders".
     MoreFolders(Vec<PathBuf>),
+    /// The places that the tree of folders on that page begins at.
+    Places(Vec<fasttagger_core::thumbs::Place>),
+    /// The folders in a folder of that tree, or why they cannot be read.
+    Subfolders {
+        folder: PathBuf,
+        found: Result<Vec<PathBuf>, String>,
+    },
     KeywordList(PathBuf),
     /// FastPhotoTagger's settings export, to import.
     SettingsExport(PathBuf),
@@ -480,6 +487,8 @@ pub struct App {
     pub(crate) grouped: bool,
     /// The choice on the page "Several Folders".
     pub(crate) several: Vec<PathBuf>,
+    /// The tree of folders on that page.
+    pub(crate) tree: crate::several::FolderTree,
     /// The order of the photos and the labels under them.
     pub(crate) arranging: Arranging,
     /// Where one can go from the folder that was asked for; nowhere until that is known.
@@ -699,6 +708,7 @@ impl App {
             found: None,
             grouped: false,
             several: Vec::new(),
+            tree: crate::several::FolderTree::default(),
             arranging: Arranging::default(),
             around: Around::default(),
             recent: Vec::new(),
@@ -1005,6 +1015,8 @@ impl App {
                 Arrived::SearchFile(file) => self.search_file_chosen(file),
                 Arrived::FilesFolder(choice) => self.files_folder_chosen(&choice),
                 Arrived::MoreFolders(choice) => self.more_folders(choice),
+                Arrived::Places(places) => self.places_read(places),
+                Arrived::Subfolders { folder, found } => self.folder_read(folder, found),
                 Arrived::MultiLists(file) => self.multi_lists_chosen(file),
                 Arrived::CsvFile(file) => self.csv_file_chosen(file),
                 Arrived::KeywordList(file) if self.list_file_for_settings(&file) => {}

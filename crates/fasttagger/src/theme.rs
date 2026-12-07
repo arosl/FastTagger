@@ -400,6 +400,8 @@ pub fn paint_tick(painter: &Painter, rect: Rect, ticked: bool, partly: bool, ena
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Folder,
+    /// A folder in front of another: several folders.
+    Folders,
     /// An arrow to the left: back.
     Back,
     Left,
@@ -443,6 +445,27 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, ink: Color32) {
             ];
             let points: Vec<Pos2> = outline.iter().map(|(x, y)| at(*x, *y)).collect();
             painter.add(egui::Shape::closed_line(points, stroke));
+        }
+        Icon::Folders => {
+            let front = [
+                (0.02, 0.34),
+                (0.3, 0.34),
+                (0.4, 0.46),
+                (0.8, 0.46),
+                (0.8, 0.94),
+                (0.02, 0.94),
+            ];
+            let points: Vec<Pos2> = front.iter().map(|(x, y)| at(*x, *y)).collect();
+            painter.add(egui::Shape::closed_line(points, stroke));
+            line(&[
+                (0.2, 0.34),
+                (0.2, 0.1),
+                (0.48, 0.1),
+                (0.58, 0.22),
+                (0.98, 0.22),
+                (0.98, 0.72),
+                (0.8, 0.72),
+            ]);
         }
         Icon::Back => {
             line(&[(0.94, 0.5), (0.08, 0.5)]);

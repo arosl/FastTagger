@@ -300,6 +300,11 @@ impl App {
         let c = colors(ui);
         ui.horizontal(|ui| {
             self.folder_menu(ui, asks);
+            // One click to the tree of folders, as FPT's folder button is, where several are ticked.
+            let several = theme::icon_button(ui, Icon::Folders, "Several Folders", self.page != Page::Several);
+            if several.clicked() {
+                asks.push(Ask::Page(Page::Several));
+            }
             let around = &self.around;
             let mut go = |ui: &mut Ui, icon, name: &str, folder: &Option<PathBuf>| {
                 if theme::icon_button(ui, icon, name, folder.is_some()).clicked()
