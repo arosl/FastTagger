@@ -1200,7 +1200,10 @@ fn only_the_oracle_says_that_it_rewrites_whole_packets() {
 /// listing alone keeps the listing's type, where it decides nothing that is removed, restored, counted
 /// or indexed and where asking each photo would cost a `stat` (SPEC.md §11.1): it narrows the entries
 /// that are asked whether they are folders, and it marks links in the grid, a mark that the panel,
-/// staging and the write do not use. The third line is the type that `symlink_metadata` gave.
+/// staging and the write do not use. The places of the tree of folders (SPEC.md §3.2) keep it too:
+/// the volumes and shares in the folders that the system mounts them in, where a `stat` of a share that
+/// does not answer would wait for it, and where the type only shows a place. The last line is the type
+/// that `symlink_metadata` gave.
 #[test]
 fn no_decision_takes_the_type_that_a_folder_listing_gives() {
     let mut shipped = core_modules();
@@ -1210,6 +1213,7 @@ fn no_decision_takes_the_type_that_a_folder_listing_gives() {
         [
             "thumbs.rs: if entry.file_name().to_string_lossy().starts_with('.') || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {",
             "thumbs.rs: let Ok(kind) = entry.file_type() else {",
+            "thumbs.rs: let Ok(kind) = entry.file_type() else { continue };",
             "thumbs.rs: let browse_only = if meta.file_type().is_symlink() {",
         ]
     );

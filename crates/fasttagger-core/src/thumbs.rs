@@ -480,7 +480,8 @@ fn xdg_folder(named: &str, key: &str, home: &Path) -> Option<PathBuf> {
 
 /// The name of the root of the computer, and the volumes and shares that are mounted, by name. They
 /// are taken from the folders that the system mounts them in, by the type that the listing gives,
-/// without a look into one.
+/// without a look into one: a `stat` of a share that does not answer waits for it. The type only
+/// puts a place at the top of the tree of folders, which decides nothing that is written or removed.
 #[cfg(not(windows))]
 fn mounted() -> (String, Vec<PathBuf>) {
     let mut root = "/".to_string();
